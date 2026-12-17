@@ -13,6 +13,10 @@
  * The caller is expected to ask for the complete compound first ("planwagen")
  * and only then for its second component ("wagen").
  *
+ * Content filter (safety.js, no AI): no picture is looked up for sensitive
+ * words; articles, files and Openverse results whose categories, file names or
+ * flags point to nudity, gore, medical shock images or politics are skipped.
+ *
  * lookup(term) resolves to
  *   { u, p, a, by?, src }          an image
  *   null                           nothing suitable exists
@@ -20,11 +24,11 @@
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = factory(require('./safety.js'));
   } else {
-    root.FastmerkelImageSearch = factory();
+    root.FastmerkelImageSearch = factory(root.FastmerkelSafety);
   }
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (Safety) {
   'use strict';
 
   const WIKI = 'https://de.wikipedia.org/w/api.php';
@@ -218,18 +222,56 @@
       if (!thumb.source || !acceptableThumb(thumb.width, thumb.height)) return null;
       if (/\.(svg|pdf|tiff?|djvu)(\/|$|\?)/i.test(thumb.source)) return null;
       if (page.pageimage && isNoisyName(page.pageimage, term)) return null;
+      // content filter: the picture's file name and the article's categories
+      if (page.pageimage && Safety.isSensitiveMeta([page.pageimage])) return null;
+      if (Array.isArray(page.categories) &&
+          Safety.isSensitiveMeta(page.categories.map(function (c) { return c && c.title; }))) return null;
       const title = page.title || term;
       return {
         u: thumb.source,
         p: title,
         a: 'https://de.wikipedia.org/wiki/' + encodeURIComponent(String(title).replace(/ /g, '_')),
-        src: 'wiki'
+        src: 'wiki',
+        file: page.pageimage || ''
       };
     }
 
     const PAGE_PARAMS = {
-      action: 'query', prop: 'pageimages|pageprops', piprop: 'thumbnail|name', pithumbsize: '720'
+      action: 'query', prop: 'pageimages|pageprops|categories', piprop: 'thumbnail|name', pithumbsize: '720',
+      clshow: '!hidden', cllimit: 'max'
     };
+
+    // The picture file itself must not look sensitive either: ask Commons (or the
+    // German Wikipedia for local files) for its categories. A failed request is
+    // an error and bubbles up, so nothing doubtful is shown or cached.
+    const fileVerdicts = new Map();
+    async function fileIsSafe(fileName) {
+      if (!fileName) return true;
+      if (fileVerdicts.has(fileName)) return fileVerdicts.get(fileName);
+      const title = 'File:' + String(fileName).replace(/_/g, ' ');
+      const hosts = [COMMONS, WIKI];
+      let safe = true;
+      for (let i = 0; i < hosts.length; i++) {
+        const data = await getJson(wikiUrl(hosts[i], {
+          action: 'query', titles: title, prop: 'categories|imageinfo', iiprop: 'extmetadata', cllimit: 'max'
+        }));
+        const page = ((data.query && data.query.pages) || [])[0];
+        if (!page || 'missing' in page) continue;
+        const info = (page.imageinfo && page.imageinfo[0] && page.imageinfo[0].extmetadata) || {};
+        const names = [fileName, info.ObjectName && info.ObjectName.value]
+          .concat((page.categories || []).map(function (c) { return c && c.title; }));
+        safe = !Safety.isSensitiveMeta(names);
+        break;
+      }
+      fileVerdicts.set(fileName, safe);
+      return safe;
+    }
+
+    async function approve(entry) {
+      if (!entry) return null;
+      if (entry.file && !(await fileIsSafe(entry.file))) return null;
+      return { u: entry.u, p: entry.p, a: entry.a, src: entry.src };
+    }
 
     // A disambiguation page ("Ring") has no picture of its own. Its lead
     // section lists the meanings, most common first - take the first
@@ -264,7 +306,9 @@
       });
       for (let i = 0; i < links.length; i++) {
         const entry = wikiEntry(byTitle.get(links[i].toLowerCase()), term);
-        if (entry) return entry;
+        if (!entry) continue;
+        const approved = await approve(entry);
+        if (approved) return approved;
       }
       return null;
     }
@@ -292,7 +336,7 @@
         if (!page || 'missing' in page || 'invalid' in page) continue;
         // The word itself has an article: never fall back to a variant.
         if (isDisambiguation(page)) return viaDisambiguation(page.title, term);
-        return wikiEntry(page, term);
+        return approve(wikiEntry(page, term));
       }
       return null;
     }
@@ -309,7 +353,9 @@
         if (isDisambiguation(pg)) continue;
         if (String(pg.title || '').toLowerCase() !== term) continue;
         const entry = wikiEntry(pg, term);
-        if (entry) return entry;
+        if (!entry) continue;
+        const approved = await approve(entry);
+        if (approved) return approved;
       }
       return null;
     }
@@ -336,11 +382,15 @@
         const url = info.thumburl || info.url || '';
         if (!url || !acceptableThumb(info.thumbwidth || info.width, info.thumbheight || info.height)) continue;
         const meta = info.extmetadata || {};
+        const fileName = String(pg.title || '').replace(/^File:/, '');
+        // content filter: the file's own categories travel with the search result
+        const categories = String((meta.Categories && meta.Categories.value) || '').split('|').filter(Boolean)
+          .map(function (name) { return 'Category:' + name; });
+        if (Safety.isSensitiveMeta([fileName, meta.ObjectName && meta.ObjectName.value].concat(categories))) continue;
         const artist = decodeHtmlText(meta.Artist && meta.Artist.value).slice(0, 120);
         const lic = decodeHtmlText(meta.LicenseShortName && meta.LicenseShortName.value);
         let by = [artist, lic].filter(Boolean).join(' · ');
         by = by ? by + ' · Wikimedia Commons' : 'Wikimedia Commons';
-        const fileName = String(pg.title || '').replace(/^File:/, '');
         return {
           u: url,
           p: fileName,
@@ -373,6 +423,10 @@
         if (/\.(svg|pdf|djvu|tiff?|webm|ogv|gif)(\?|$)/i.test(img)) continue;
         if (!acceptableThumb(it.width, it.height)) continue;
         const tags = Array.isArray(it.tags) ? it.tags.map(function (tg) { return tg && tg.name; }).filter(Boolean) : [];
+        // content filter: Openverse's own mature / sensitivity flags and the tags
+        if (it.mature === true) continue;
+        if (Array.isArray(it.unstable__sensitivity) && it.unstable__sensitivity.length) continue;
+        if (Safety.isSensitiveMeta([it.title].concat(tags))) continue;
         const named = containsWholeWord(it.title, term) || tags.some(function (name) { return String(name).toLowerCase() === term; });
         if (!named || isNoisyName(it.title, term)) continue;
         const licLabel = [it.license, it.license_version].filter(Boolean).join(' ').toUpperCase();
@@ -391,6 +445,7 @@
     async function lookup(rawTerm) {
       const term = String(rawTerm || '').trim().toLowerCase().replace(/\s+/g, ' ');
       if (term.length < 2) return null;
+      if (Safety.isSensitiveImageTerm(term)) return null;
       let transient = false;
       const steps = [
         ['Wikipedia-Titel', stepTitle, false],

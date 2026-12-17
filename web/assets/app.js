@@ -9,7 +9,8 @@
   const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
   const cap = (word) => (word ? word[0].toUpperCase() + word.slice(1) : word);
   const fmt = (n) => Number(n || 0).toLocaleString('de-DE');
-  const { splitOnset, displayWord, swapNotes, isSwapPair, BLOCKED } = window.FastmerkelGenerator;
+  const { splitOnset, displayWord, swapNotes, isSwapPair } = window.FastmerkelGenerator;
+  const Safety = window.FastmerkelSafety;
   const TABS = ['zufall', 'klassiker', 'community', 'favoriten'];
 
   const store = {
@@ -29,7 +30,7 @@
   const KEYS = {
     fav: 'fm_favorites_v2',
     reports: 'fm_reports_v1',
-    img: 'fm_imgcache_v2',
+    img: 'fm_imgcache_v3',
     settings: 'fm_settings_v1',
     community: 'fm_community_v1',
     communityLiked: 'fm_community_liked_v1'
@@ -93,25 +94,32 @@
     return makePair([[p[0], p[1]], [p[2], p[3]]], { source: 'legacy' });
   }
 
-  const classics = [];
+  const classicsAll = [];
   for (let i = 0; i < curatedCount && i < rawLines.length; i++) {
     const p = rawLines[i].split(',');
     if (p.length !== 4) continue;
     const cq = curatedQueries[i] || {};
-    classics.push(makePair([[p[0], p[1]], [p[2], p[3]]], {
+    classicsAll.push(makePair([[p[0], p[1]], [p[2], p[3]]], {
       source: 'classic',
       queries: [cq.q1 || p[1], cq.q2 || p[3]]
     }));
   }
+  // The content filter applies to the curated classics as well.
+  const classics = classicsAll.filter((pair) => !Safety.isBlockedPair(pair.parts));
   const legacyLines = rawLines.slice(Math.min(curatedCount, rawLines.length));
   const legacyCount = legacyLines.length;
   let legacyLower = null;
 
   // -------------------------------------------------------- favorites
+  // Favorites that the content filter blocks are not shown, but they stay in the
+  // browser's storage untouched (they would come back if the lists were relaxed).
+  let hiddenFavorites = [];
+
   function loadFavorites() {
     const stored = store.get(KEYS.fav, []);
     const out = [];
     const seen = new Set();
+    hiddenFavorites = [];
     if (!Array.isArray(stored)) return out;
     stored.forEach((item) => {
       if (!item || !Array.isArray(item.parts) || item.parts.length !== 2) return;
@@ -119,6 +127,10 @@
         const pair = makePair(item.parts, item);
         if (seen.has(pair.id)) return;
         seen.add(pair.id);
+        if (Safety.isBlockedPair(pair.parts)) {
+          hiddenFavorites.push(item);
+          return;
+        }
         pair.savedAt = item.savedAt || Date.now();
         out.push(pair);
       } catch (err) { /* skip broken entry */ }
@@ -156,7 +168,7 @@
       swapMode: f.swapMode,
       anchor: f.anchor,
       savedAt: f.savedAt
-    })));
+    })).concat(hiddenFavorites));
   }
 
   function saveSettings() {
@@ -173,7 +185,7 @@
     }),
     storage: store,
     isValid: isSwapPair,
-    blocked: BLOCKED
+    isBlocked: Safety.isBlockedPair
   });
   let communityNoticeShown = false;
 
@@ -216,8 +228,8 @@
     onError: (step, term, err) => console.warn('[Fastmerkel] Bildsuche (' + step + ') für „' + term + '“:', err && err.message ? err.message : err)
   });
 
-  // Results of the first versions (v1) could contain wrong pictures.
-  try { localStorage.removeItem('fm_imgcache_v1'); } catch (err) { /* ignore */ }
+  // Pictures found by earlier versions were not checked by the content filter.
+  try { localStorage.removeItem('fm_imgcache_v1'); localStorage.removeItem('fm_imgcache_v2'); } catch (err) { /* ignore */ }
 
   const diskImg = (function () {
     const raw = store.get(KEYS.img, {});
@@ -251,6 +263,7 @@
     peek(term) {
       term = normalizeTerm(term);
       if (!term) return null;
+      if (Safety.isSensitiveImageTerm(term)) return null;
       if (BASE_IMAGES[term]) return BASE_IMAGES[term];
       if (this.memory.has(term)) return this.memory.get(term);
       const item = diskImg[term];
@@ -930,10 +943,17 @@
       return;
     }
     state.searchOpen = true;
+    // A blocked word as search term finds nothing at all.
+    if (Safety.isBlockedText(q)) {
+      state.searchResults = [];
+      renderSearchView(q, []);
+      showView('search');
+      return;
+    }
     const results = [];
     const seen = new Set();
     const push = (pair, group, extra) => {
-      if (!pair || seen.has(pair.id)) return;
+      if (!pair || seen.has(pair.id) || Safety.isBlockedPair(pair.parts)) return;
       seen.add(pair.id);
       const item = { pair, group };
       if (extra && typeof extra.classicIndex === 'number') item.classicIndex = extra.classicIndex;
@@ -970,10 +990,12 @@
       if (matches.length < 500 || score >= 10) matches.push({ i, score });
     }
     matches.sort((x, y) => (y.score - x.score) || (x.i - y.i));
-    const legacyLimit = Math.min(matches.length, 22);
-    for (let i = 0; i < legacyLimit; i++) {
+    let legacyShown = 0;
+    for (let i = 0; i < matches.length && legacyShown < 22; i++) {
       const pair = parseLegacyLine(legacyLines[matches[i].i]);
-      if (pair) push(pair, 'legacy');
+      if (!pair || Safety.isBlockedPair(pair.parts)) continue;
+      push(pair, 'legacy');
+      legacyShown++;
     }
     // 3. dynamically from the dictionary
     const generated = GEN.searchGenerated(q, 12);
@@ -1245,9 +1267,9 @@
     const html =
       '<h2 id="modalTitle">Über Fastmerkel</h2>' +
       '<p class="modal-lead">Ein <b>Gemischtes Doppel</b> (Fastmerkel) entsteht, wenn man die Anfangslaute zweier Wortteile vertauscht – der Rest bleibt gleich.</p>' +
-      '<div class="example-box"><b>Mast</b> + <b>Ferkel</b> &nbsp;→&nbsp; <b>Fast</b> + <b>Merkel</b><br>' +
-      '<span style="color:var(--ink-soft)">Die Anfangslaute M und F tauschen die Plätze.</span><br>' +
-      'Daraus entsteht das Paar <b>Mastferkel</b> &amp; <b>Fastmerkel</b>.</div>' +
+      '<div class="example-box"><b>Nacht</b> + <b>Licht</b> &nbsp;→&nbsp; <b>Lacht</b> + <b>Nicht</b><br>' +
+      '<span style="color:var(--ink-soft)">Die Anfangslaute N und L tauschen die Plätze.</span><br>' +
+      'Daraus entsteht das Paar <b>Nachtlicht</b> &amp; <b>Lachtnicht</b>.</div>' +
       '<h3>So entstehen die Paare</h3>' +
       '<p>Fastmerkel nimmt ein echtes Kompositum aus dem Wörterbuch, teilt es in seine beiden Wortteile und vertauscht deren Anfangslaute. Jedes Teilwort beider Wörter ist ein echtes Wort. Mit <b>Wilder Mix</b> (Schalter oberhalb der Karten) werden stattdessen zwei beliebige Alltagswörter frei kombiniert und ebenso vertauscht.</p>' +
       '<p><b>Es zählt der Klang, nicht die Schreibweise.</b> Aus <b>Plan</b> + <b>Wagen</b> wird deshalb <b>Wahn</b> + <b>Plagen</b> und nicht „Wan“: Das <i>a</i> in „Plan“ ist lang, also schreibt man es wie in „Wahn“. Gleich klingende Schreibweisen (Dehnungs-h, <i>aa</i>/<i>ee</i>, <i>ie</i>/<i>i</i>, <i>ei</i>/<i>ai</i>, <i>d</i>/<i>t</i> …) werden zugelassen, wenn das Ergebnis ein geläufiges deutsches Wort ist. Bei solchen Paaren steht über den Karten, was angepasst wurde.</p>' +
@@ -1259,6 +1281,8 @@
       '</div>' +
       '<h3>Bilder</h3>' +
       '<p>Zu jedem Wort wird zuerst das ganze zusammengesetzte Wort gesucht (z. B. „Baumring“); nur wenn es dazu nichts gibt, das zweite Wortteil („Ring“). Quellen sind Wikipedia, Wikimedia Commons und Openverse; Gefundenes bleibt in deinem Browser gespeichert.</p>' +
+      '<h3>Filter</h3>' +
+      '<p>Sexuelle, vulgäre, gewalttätige und ekelerregende Wörter sowie Politisches (Politiker, Parteien, Wahlen …) werden automatisch ausgefiltert – bei Zufall, Suche, Klassikern und Community. Bei Bildern zählen heikle Begriffe (z. B. Dusche, Schaumbad, Rücken) und Hinweise in den Wikipedia-/Commons-Kategorien, Dateinamen und Openverse-Markierungen. Das beruht auf Wortlisten und Metadaten, nicht auf einer KI; ein Restrisiko bleibt.</p>' +
       '<h3>Community</h3>' +
       '<p>Wenn du ein Paar merkst, zählt es anonym als Stimme in der Community-Liste (Tab „Community“, sortiert nach Merkern). Das lässt sich dort abschalten. Die Liste liegt in einem öffentlichen JSON-Speicher (api.restful-api.dev) – ohne Namen, nur mit einer zufälligen Browser-Kennung; der Dienst sieht dabei deine IP-Adresse.</p>' +
       '<h3>Tastatur</h3>' +

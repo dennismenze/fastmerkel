@@ -17,7 +17,8 @@ Community-Liste der beliebtesten Paare.
 - **Zufall:** generiert laufend neue Paare aus echten Komposita. Mit dem Schalter
   **Wilder Mix** in der „Modus“-Leiste *über* den Karten (bewusst weit weg von
   „Merken“) werden stattdessen zwei Alltagswörter frei kombiniert.
-- **Klassiker:** 11 kuratierte Klassiker mit passenden Bildqueries.
+- **Klassiker:** kuratierte Klassiker mit passenden Bildqueries (der Inhaltsfilter
+  nimmt anstößige und politische Paare heraus, derzeit bleiben 8 übrig).
 - **Community:** alle Paare, die andere gemerkt haben – sortiert nach Merkern
   (oder nach Neuheit). Mit dem Herz merkst du sie dir ebenfalls. Siehe unten.
 - **Favoriten:** Paare im Browser merken (`localStorage`), durchblättern, verwalten.
@@ -27,6 +28,10 @@ Community-Liste der beliebtesten Paare.
 - **Bildsuche:** zuerst für das **ganze zusammengesetzte Wort** („Baumring“), nur
   wenn es dazu nichts gibt für den zweiten Wortteil („Ring“). Quellen: Wikipedia,
   Wikimedia Commons, Openverse. Bildnachweise stehen auf der Kartenrückseite.
+- **Inhaltsfilter ohne KI:** sexuelle, vulgäre, gewalttätige und ekelerregende Wörter
+  sowie Politisches (Politiker, Parteien, Wahlen …) tauchen bei Zufall, Suche,
+  Klassikern und Community nicht auf; bei Bildern gelten zusätzliche Regeln. Siehe
+  unten.
 - **Memorykarten-Design:** weiße Ränder, Foto + Wort, 3D-Tilt, Karten-Flip.
 - **Tastatur:** `Leertaste`/`N` neues Paar, `1`/`2` Karte umdrehen, `L` merken,
   `M` melden, `/` suchen, `I` Info, `Esc` schließen.
@@ -36,8 +41,10 @@ Community-Liste der beliebtesten Paare.
 Aus einem Wort aus zwei Teilen `A + C` werden die Anfangslaute (Onsets) getauscht:
 
 ```
-Mast + ferkel   →   Fast + merkel
+Nacht + licht   →   Lacht + nicht
 ```
+
+(Der Name „Fastmerkel“ stammt aus einem Klassiker der SZ-Rubrik „Gemischtes Doppel“.)
 
 Allgemein: `A = o1 + r1`, `C = o2 + r2`, `W1 = o1 r1 o2 r2`, `W2 = o2 r1 o1 r2`.
 Beide Wortteile tauschen ihren Anfangslaut, der Rest bleibt gleich. Beide Teile des
@@ -54,6 +61,31 @@ Auch die alte Paarliste (`list.txt`) enthält solche Schreibvarianten.
 
 Paare, deren Teile gleiche Reste haben (`Auf + Lauf`), werden ausgelassen, weil sich
 dabei nur die Reihenfolge der Teile ändern würde.
+
+## Inhaltsfilter (ohne KI)
+
+Der Filter besteht aus Wortlisten und Mustern in **`web/assets/safety.js`** – der
+einzigen Quelle: Browser, Wörterbuch-Build und Tests lesen dieselbe Datei.
+
+- **Wörter:** gesperrt sind sexuelle, vulgäre, gewalttätige und ekelerregende Wörter,
+  Beleidigungen, Nazi-Begriffe sowie Politisches (Politiker, Parteien, Wahlen,
+  Regierung …, auch Merkel). Stämme gelten teils nur am Wortanfang oder als ganzes
+  Wort, und eine Ausnahmeliste hält harmlose Wörter frei (*Marsch*, *Methoden*,
+  *Fassade*, *trotzen*, *verhängen* …). Gesperrte Wörter stecken nicht einmal im
+  ausgelieferten Wörterbuch. Sie fehlen auch in Suchergebnissen, bei den Klassikern
+  und in der Community-Liste; wer ein gesperrtes Wort sucht, bekommt keine Treffer.
+- **Bilder:** (1) Für heikle Begriffe (Dusche, Schaumbad, Rücken, Sauna, bloße
+  Körperteile …) wird gar kein Foto gesucht – es gibt den typografischen Platzhalter.
+  (2) Treffer werden verworfen, wenn Kategorien des Wikipedia-Artikels oder der
+  Commons-Datei, der Dateiname oder Openverse-Markierungen (`mature`, Sensitivity)
+  auf Nacktheit, Sex, Gewalt, medizinische Schockbilder oder Politik hinweisen.
+  Reine Herkunfts- und Lizenzkategorien („PD US Government“ …) zählen nicht.
+  (3) Die 1.384 vorberechneten Bilder wurden einmal mit `node tools/audit_images.js`
+  geprüft (57 aussortiert, Ergebnis in `tools/image_denylist.json`).
+- **Grenzen:** Ohne KI sieht der Filter keine Pixel. Ein Foto, dessen Metadaten nichts
+  verraten, kann durchrutschen, und manche harmlose Treffer fallen mit raus. Wer die
+  Listen ändert, baut mit `python tools/build_dictionary.py` neu (und prüft mit
+  `node --test`).
 
 ## Community-Liste (ohne eigene Datenbank)
 
@@ -125,7 +157,8 @@ JavaScript-Syntax und führt die Tests aus; er blockiert die Veröffentlichung n
 node --test
 ```
 
-Prüft Generator (Regel, Lautgleichheit, nur echte Wörter, Anker-Pool), die
+Prüft Generator (Regel, Lautgleichheit, nur echte Wörter, Anker-Pool), den
+Inhaltsfilter (gesperrte und harmlose Wörter, Bild-Metadaten), die
 Community-Logik (Stimmen, Warteschlange, Validierung) und die Bildsuche
 (Kompositum zuerst, Weiterleitungen, Begriffsklärungen, Fehlerfälle) – alles ohne
 Netzwerk.
@@ -136,6 +169,7 @@ Netzwerk.
 web/                      statische Website (index.html, assets/, favicon.svg)
   assets/app.js           UI, Favoriten, Suche, Community-Ansicht, Modals
   assets/generator.js     Paargenerator, Lautgleichheit (Anker- und Wilder-Modus)
+  assets/safety.js        Inhaltsfilter (Wortlisten, Bild-Metadaten-Muster)
   assets/imagesearch.js   Bildsuche (Wikipedia, Commons, Openverse)
   assets/community.js     Community-Liste (Stimmen, Validierung, Warteschlange)
   assets/dictionary.js    Wörterbuch-Payload (Reimgruppen + Anker)
@@ -150,8 +184,9 @@ list.txt                  historische Paarliste (Referenz)
 ```
 
 Die Build-Skripte in `tools/` erzeugen `dictionary.js` (`build_dictionary.py`,
-benötigt `pip install -r tools/requirements.txt`), `data.js` und `images.js`
-(`build_data.py`) neu. Die großen Quell-Downloads unter `tools/dicts/` und die
+benötigt `pip install -r tools/requirements.txt` und Node.js für die Filterlisten),
+`data.js` und `images.js` (`build_data.py`, lässt die Treffer aus
+`image_denylist.json` weg) neu; `audit_images.js` prüft die vorberechneten Bilder. Die großen Quell-Downloads unter `tools/dicts/` und die
 Build-Caches sind nicht im Repository enthalten.
 
 ## Lizenz & Rechte

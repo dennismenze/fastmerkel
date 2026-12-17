@@ -70,7 +70,7 @@
     const transport = options.transport;
     const storage = options.storage;
     const isValid = options.isValid || function () { return true; };
-    const blocked = options.blocked || [];
+    const isBlocked = options.isBlocked || function () { return false; };
     const now = options.now || function () { return Date.now(); };
     const keys = Object.assign({
       cache: 'fm_community_v1',
@@ -101,11 +101,7 @@
     function sanitizeEntry(raw) {
       if (!raw || typeof raw !== 'object') return null;
       const parts = cleanParts(raw.p);
-      if (!parts || !isValid(parts)) return null;
-      const text = (parts[0][0] + parts[0][1] + ' ' + parts[1][0] + parts[1][1]);
-      for (let i = 0; i < blocked.length; i++) {
-        if (text.indexOf(blocked[i]) !== -1) return null;
-      }
+      if (!parts || !isValid(parts) || isBlocked(parts)) return null;
       const votes = [];
       const seen = new Set();
       if (Array.isArray(raw.v)) {

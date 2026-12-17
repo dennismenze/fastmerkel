@@ -2,7 +2,8 @@
 """Build the static data files for the Fastmerkel web app.
 
 Reads ../list.txt and ../tools/image_cache.json (created by fetch_images.py)
-and writes web/assets/data.js and web/assets/images.js.
+and writes web/assets/data.js and web/assets/images.js. Pictures that failed the
+content filter (tools/image_denylist.json, made by tools/audit_images.js) are left out.
 """
 from __future__ import annotations
 
@@ -75,10 +76,21 @@ def read_pairs() -> list[tuple[str, str, str, str]]:
     return pairs
 
 
+def load_denylist() -> set[str]:
+    """Terms whose picture failed the content filter (see tools/audit_images.js)."""
+    path = ROOT / "tools" / "image_denylist.json"
+    if not path.exists():
+        return set()
+    return set(json.loads(path.read_text(encoding="utf-8")).get("flagged", {}))
+
+
 def build_images() -> dict[str, dict]:
     cache = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+    deny = load_denylist()
     images: dict[str, dict] = {}
     for term, entry in cache.items():
+        if term in deny:
+            continue
         if not isinstance(entry, dict) or not entry.get("u"):
             continue
         url = entry["u"]
@@ -95,8 +107,8 @@ def build_images() -> dict[str, dict]:
             "p": entry.get("p") or term,
             "a": entry.get("a") or "",
         }
-    # Curated overrides win.
-    images.update(CUSTOM_IMAGES)
+    # Curated overrides win - unless the term is on the denylist.
+    images.update({t: e for t, e in CUSTOM_IMAGES.items() if t not in deny})
     return dict(sorted(images.items()))
 
 

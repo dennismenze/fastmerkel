@@ -20,9 +20,9 @@ function memTransport(initial) {
   };
 }
 
-const common = { isValid: G.isSwapPair, blocked: G.BLOCKED };
+const common = { isValid: G.isSwapPair, isBlocked: G.isBlockedPair };
 const P = [['plan', 'wagen'], ['wahn', 'plagen']];
-const Q = [['mast', 'ferkel'], ['fast', 'merkel']];
+const Q = [['nacht', 'licht'], ['lacht', 'nicht']];
 
 test('votes from different browsers add up, sorted by likes', async () => {
   const tr = memTransport();
@@ -32,7 +32,7 @@ test('votes from different browsers add up, sorted by likes', async () => {
   await b.vote(P, 1);
   await b.vote(Q, 1);
   await a.refresh(true);
-  assert.deepEqual(a.list('likes').map((x) => [x.id, x.likes]), [['planwagen|wahnplagen', 2], ['fastmerkel|mastferkel', 1]]);
+  assert.deepEqual(a.list('likes').map((x) => [x.id, x.likes]), [['planwagen|wahnplagen', 2], ['lachtnicht|nachtlicht', 1]]);
   assert.equal(a.list()[0].mine, true);
   assert.equal(a.list()[1].mine, false);
 });
@@ -60,7 +60,7 @@ test('"neueste" sorts by time added', async () => {
   const a = C.createCommunity({ transport: tr, storage: memStorage(), ...common, randomId: () => 'aaaa1111', now: () => (t += 10) });
   await a.vote(P, 1);
   await a.vote(Q, 1);
-  assert.equal(a.list('new')[0].id, 'fastmerkel|mastferkel');
+  assert.equal(a.list('new')[0].id, 'lachtnicht|nachtlicht');
 });
 
 test('untrusted remote data is validated', async () => {
@@ -70,9 +70,10 @@ test('untrusted remote data is validated', async () => {
       ok: { p: [['plan', 'wagen'], ['wahn', 'plagen']], t: 1, v: ['abcd1234'] },
       junk: { p: [['<b>', 'x'], ['y', 'z']], t: 1, v: ['abcd1234'] },
       notRule: { p: [['haus', 'tür'], ['maus', 'tür']], t: 1, v: ['abcd1234'] },
-      noVotes: { p: [['mast', 'ferkel'], ['fast', 'merkel']], t: 1, v: [] },
-      badVoter: { p: [['mast', 'ferkel'], ['fast', 'merkel']], t: 1, v: ['<script>'] },
+      noVotes: { p: [['nacht', 'licht'], ['lacht', 'nicht']], t: 1, v: [] },
+      badVoter: { p: [['nacht', 'licht'], ['lacht', 'nicht']], t: 1, v: ['<script>'] },
       blocked: { p: [['fick', 'nacht'], ['nick', 'facht']], t: 1, v: ['abcd1234'] },
+      political: { p: [['mast', 'ferkel'], ['fast', 'merkel']], t: 1, v: ['abcd1234'] },
       tooLong: { p: [['abcdefghijklmnop', 'kuss'], ['x', 'y']], t: 1, v: ['abcd1234'] },
       duplicate: { p: [['wahn', 'plagen'], ['plan', 'wagen']], t: 2, v: ['abcd1234', 'zzzz9999', 'abcd1234'] }
     }

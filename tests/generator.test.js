@@ -29,10 +29,16 @@ test('phoneticKey merges spellings that sound alike', () => {
   different.forEach(([x, y]) => assert.notEqual(G.phoneticKey(x), G.phoneticKey(y), x + ' !~ ' + y));
 });
 
-test('classic: Mast+Ferkel -> Fast+Merkel', () => {
-  const p = pairOf('mast', 'ferkel');
-  assert.deepEqual(p.words, ['Mastferkel', 'Fastmerkel']);
+test('classic: Nacht+Licht -> Lacht+Nicht', () => {
+  const p = pairOf('nacht', 'licht');
+  assert.deepEqual(p.words, ['Nachtlicht', 'Lachtnicht']);
   assert.equal(G.swapNotes(p.parts).length, 0);
+});
+
+test('Mast+Ferkel -> Fast+Merkel follows the rule but is filtered (politician)', () => {
+  assert.equal(pairOf('mast', 'ferkel'), null);
+  assert.deepEqual(G.swapNotes([['mast', 'ferkel'], ['fast', 'merkel']]), []);
+  assert.equal(G.isBlockedPair([['mast', 'ferkel'], ['fast', 'merkel']]), true);
 });
 
 test('homophones count: Plan+Wagen -> Wahn+Plagen, not "Wan"', () => {
@@ -86,7 +92,7 @@ test('generated pairs follow the rule and only use real dictionary words', () =>
     const original = p.parts[0];
     const verify = mode === 'anchor' ? swapped : swapped.concat(original);
     verify.forEach((w) => assert.ok(words.has(w), 'not a dictionary word: "' + w + '" in ' + p.words));
-    G.BLOCKED.forEach((b) => assert.ok(p.words.join(' ').toLowerCase().indexOf(b) === -1, 'blocked term in ' + p.words));
+    assert.equal(G.isBlockedPair(p.parts), false, 'blocked term in ' + p.words);
   };
   for (let i = 0; i < 1500; i++) check(gen.next({ wild: false }), 'anchor');
   for (let i = 0; i < 300; i++) check(gen.next({ wild: true }), 'wild');
@@ -108,4 +114,17 @@ test('images: the generator asks for the compound first, then the second part', 
   const p = pairOf('plan', 'wagen');
   assert.deepEqual(p.queries, ['planwagen', 'wahnplagen']);
   assert.deepEqual(p.fallbackQueries, ['wagen', 'plagen']);
+});
+
+test('the dictionary payload contains no blocked words', () => {
+  const Safety = require('../web/assets/safety.js');
+  let groups = 0;
+  Object.keys(dict.groups).forEach((rem) => dict.groups[rem].forEach((w) => {
+    groups++;
+    assert.equal(Safety.isBlockedWord(w.replace(/!+$/, '')), false, 'blocked word shipped: ' + w);
+  }));
+  Object.keys(dict.anchors).forEach((tier) => dict.anchors[tier].forEach((entry) => {
+    assert.equal(Safety.isBlockedWord(entry.replace(',', '')), false, 'blocked anchor shipped: ' + entry);
+  }));
+  assert.ok(groups > 100000);
 });

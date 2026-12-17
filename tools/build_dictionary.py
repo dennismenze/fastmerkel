@@ -20,7 +20,11 @@ Word flags inside the twin groups (suffix on the word):
 The generator uses these flags to prefer well known words and, among
 phonetically equal spellings, the common one (Planwagen -> Wahnplagen).
 
-Requires:  pip install wordfreq
+Content filter: the word lists live in web/assets/safety.js (single source of
+truth, also used by the browser). They are read through Node, so Node.js must
+be installed to rebuild the dictionary.
+
+Requires:  pip install wordfreq   (and Node.js)
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ import os
 import pickle
 import random
 import re
+import subprocess
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -57,6 +62,37 @@ def split_onset(word: str) -> tuple[str, str]:
     while i < len(w) and w[i] not in VOWELS:
         i += 1
     return w[:i], w[i:]
+
+
+_SAFETY: dict | None = None
+
+
+def _safety() -> dict:
+    """Word filter lists from web/assets/safety.js (same rules as in the browser)."""
+    global _SAFETY
+    if _SAFETY is None:
+        code = ("const s=require('./web/assets/safety.js');"
+                "console.log(JSON.stringify({stems:s.STEMS,exact:s.EXACT,exceptions:s.EXCEPTIONS}))")
+        out = subprocess.run(["node", "-e", code], cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", check=True).stdout
+        data = json.loads(out)
+        stems = [("^" + re.escape(x[1:])) if x.startswith("^") else re.escape(x) for x in data["stems"]]
+        _SAFETY = {
+            "stem": re.compile("|".join(stems)),
+            "exception": re.compile("|".join(re.escape(x) for x in data["exceptions"])),
+            "exact": set(data["exact"]),
+        }
+    return _SAFETY
+
+
+def is_blocked_word(word: str) -> bool:
+    w = word.lower().replace("ß", "ss")
+    if not w:
+        return False
+    safety = _safety()
+    if w in safety["exact"]:
+        return True
+    return bool(safety["stem"].search(safety["exception"].sub("#", w)))
 
 
 _FREQ_CACHE = CACHE / "freq.pkl"
@@ -267,8 +303,6 @@ def phonetic_key(value: str) -> str:
 
 RANK_COMMON = 3
 RANK_CORE = 2
-BLOCKED = ["pimmel", "fick", "sex", "huren", "kack", "piss", "arsch", "titten", "nazi", "hitler", "fotze", "muschi",
-           "bordell", "swast", "schwanz", "vergewalt", "missbrauch", "mord", "töten", "kotzen", "neger", "zigeuner"]
 TRIPLE_RE = re.compile(r"(.)\1\1")
 
 
@@ -327,7 +361,7 @@ def reasonable(a: str, c: str, a2: str, c2: str) -> bool:
         return False
     if TRIPLE_RE.search(w1) or TRIPLE_RE.search(w2):
         return False
-    return not any(b in w1 or b in w2 for b in BLOCKED)
+    return not any(is_blocked_word(x) for x in (w1, w2, a, c, a2, c2))
 
 
 def build_anchors(src: dict, groups: dict[str, list[str]]) -> list[dict]:
@@ -441,6 +475,14 @@ def main() -> None:
         groups = build_groups(src)
         with groups_file.open("wb") as fh:
             pickle.dump(groups, fh)
+    before = sum(len(v) for v in groups.values())
+    filtered = {}
+    for rem, words in groups.items():
+        kept = [w for w in words if not is_blocked_word(w.rstrip("!"))]
+        if len(kept) >= 2:
+            filtered[rem] = kept
+    groups = filtered
+    print(f"content filter: {before - sum(len(v) for v in groups.values())} words removed from the groups", flush=True)
     anchors_file = CACHE / "anchors_v3.pkl"
     if anchors_file.exists():
         print("loading anchors cache ...", flush=True)

@@ -30,17 +30,16 @@
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = factory(require('./safety.js'));
   } else {
-    root.FastmerkelGenerator = factory();
+    root.FastmerkelGenerator = factory(root.FastmerkelSafety);
   }
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (Safety) {
   'use strict';
 
   const VOWELS = new Set(['a', 'e', 'i', 'o', 'u', 'ä', 'ö', 'ü', 'y']);
   const TIER_WEIGHTS = [0.55, 0.30, 0.10, 0.05];
   const MODE = { ANCHOR: 'anchor', WILD: 'wild' };
-  const BLOCKED = ['pimmel', 'fick', 'sex', 'huren', 'kack', 'piss', 'arsch', 'titten', 'nazi', 'hitler', 'fotze', 'muschi', 'bordell', 'swast', 'schwanz', 'vergewalt', 'missbrauch', 'mord', 'töten', 'kotzen', 'neger', 'zigeuner'];
   // Word ranks used throughout (see the file header).
   const RANK_COMMON = 3;   // "!!!" German everyday word
   const RANK_CORE = 2;     // "!!"  broadly attested
@@ -165,6 +164,7 @@
         const raw = flags ? encoded.slice(0, -flags) : encoded;
         if (!raw) return;
         const low = raw.toLowerCase();
+        if (Safety.isBlockedWord(low)) return;
         const onset = splitOnset(low)[0];
         const rank = Math.min(flags, RANK_COMMON);
         const noun = raw.charAt(0) !== raw.charAt(0).toLowerCase();
@@ -340,9 +340,7 @@
       }
       // Three identical letters in a row never look like a real word.
       if (/(.)\1\1/.test(w1) || /(.)\1\1/.test(w2)) return false;
-      for (let i = 0; i < BLOCKED.length; i++) {
-        if (w1.indexOf(BLOCKED[i]) !== -1 || w2.indexOf(BLOCKED[i]) !== -1) return false;
-      }
+      if (Safety.isBlockedPair(pair.parts)) return false;
       return true;
     }
 
@@ -530,7 +528,7 @@
     displayWord: displayWord,
     pairKey: pairKey,
     capitalize: capitalize,
-    BLOCKED: BLOCKED,
+    isBlockedPair: Safety.isBlockedPair,
     MODE: MODE
   };
 });
