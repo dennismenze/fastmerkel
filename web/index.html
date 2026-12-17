@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fastmerkel – Gemischtes Doppel</title>
+  <meta name="description" content="Fastmerkel – dynamischer Generator für Gemischte Doppel und Schüttelreime mit großer Wortliste und Live-Bildsuche.">
+  <meta name="theme-color" content="#eee8db">
+  <link rel="icon" href="favicon.svg?v=20261217-4" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css?v=20261217-4">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="#zufall" aria-label="Fastmerkel Startseite">
+        <span class="brand-mark" aria-hidden="true">
+          <span class="brand-card brand-card-a"></span>
+          <span class="brand-card brand-card-b"></span>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">Fastmerkel</span>
+          <span class="brand-sub">Gemischtes Doppel</span>
+        </span>
+      </a>
+
+      <nav class="tabs" role="tablist" aria-label="Ansichten">
+        <button class="tab is-active" type="button" role="tab" data-tab="zufall" aria-selected="true">Zufall</button>
+        <button class="tab" type="button" role="tab" data-tab="klassiker" aria-selected="false">Klassiker</button>
+        <button class="tab" type="button" role="tab" data-tab="favoriten" aria-selected="false">Favoriten <span class="tab-count" id="favCount" hidden></span></button>
+      </nav>
+
+      <div class="top-actions">
+        <label class="search-box" for="searchInput">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+          <input id="searchInput" type="search" placeholder="Suchen …" autocomplete="off" spellcheck="false" aria-label="Paar oder Wort suchen">
+          <kbd class="search-kbd">/</kbd>
+        </label>
+        <button class="icon-btn" id="btnInfo" type="button" aria-label="Über Fastmerkel" title="Über Fastmerkel (Taste I)">i</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section id="pairView" class="pair-view">
+        <div class="pair-meta" id="pairMeta" aria-live="polite"></div>
+
+        <div class="stage" id="stage">
+          <article class="card-slot" data-card="0">
+            <div class="card-tilt" data-tilt>
+              <div class="card" role="button" tabindex="0" data-flip aria-label="Erste Karte umdrehen" aria-pressed="false">
+                <div class="card-face card-front">
+                  <div class="card-photo">
+                    <img class="card-img" alt="" draggable="false" decoding="async">
+                    <div class="card-fallback" aria-hidden="true">
+                      <span class="fallback-mono"><span class="mono-a"></span><span class="mono-sep">·</span><span class="mono-b"></span></span>
+                      <span class="fallback-sub">Kein Bild gefunden</span>
+                    </div>
+                    <div class="card-shimmer" aria-hidden="true">
+                      <span class="shimmer-spinner"></span>
+                      <span>Bild wird gesucht …</span>
+                    </div>
+                  </div>
+                  <div class="card-caption">
+                    <div class="card-word"></div>
+                    <div class="card-credit-mini"></div>
+                  </div>
+                </div>
+                <div class="card-face card-back">
+                  <div class="back-kicker">Gemischtes Doppel</div>
+                  <div class="back-pair"></div>
+                  <div class="back-rule"></div>
+                  <div class="back-label">So steckt das Wort zusammen</div>
+                  <div class="back-formula"></div>
+                  <div class="back-swap"></div>
+                  <div class="back-spacer"></div>
+                  <div class="back-credit">
+                    <div class="back-label">Bildnachweis</div>
+                    <div class="credit-body">Bild wird gesucht …</div>
+                  </div>
+                  <div class="back-hint">Klicken zum Zurückdrehen</div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <article class="card-slot" data-card="1">
+            <div class="card-tilt" data-tilt>
+              <div class="card" role="button" tabindex="0" data-flip aria-label="Zweite Karte umdrehen" aria-pressed="false">
+                <div class="card-face card-front">
+                  <div class="card-photo">
+                    <img class="card-img" alt="" draggable="false" decoding="async">
+                    <div class="card-fallback" aria-hidden="true">
+                      <span class="fallback-mono"><span class="mono-a"></span><span class="mono-sep">·</span><span class="mono-b"></span></span>
+                      <span class="fallback-sub">Kein Bild gefunden</span>
+                    </div>
+                    <div class="card-shimmer" aria-hidden="true">
+                      <span class="shimmer-spinner"></span>
+                      <span>Bild wird gesucht …</span>
+                    </div>
+                  </div>
+                  <div class="card-caption">
+                    <div class="card-word"></div>
+                    <div class="card-credit-mini"></div>
+                  </div>
+                </div>
+                <div class="card-face card-back">
+                  <div class="back-kicker">Gemischtes Doppel</div>
+                  <div class="back-pair"></div>
+                  <div class="back-rule"></div>
+                  <div class="back-label">So steckt das Wort zusammen</div>
+                  <div class="back-formula"></div>
+                  <div class="back-swap"></div>
+                  <div class="back-spacer"></div>
+                  <div class="back-credit">
+                    <div class="back-label">Bildnachweis</div>
+                    <div class="credit-body">Bild wird gesucht …</div>
+                  </div>
+                  <div class="back-hint">Klicken zum Zurückdrehen</div>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <div class="controls" id="controls"></div>
+        <div class="hint-line">Karten anklicken zum Umdrehen · <kbd>Leertaste</kbd> neues Paar · <kbd>L</kbd> merken · <kbd>/</kbd> suchen</div>
+      </section>
+
+      <section id="emptyView" class="empty-view" hidden>
+        <div class="empty-card">
+          <div class="empty-icon" aria-hidden="true">♥</div>
+          <h2>Noch keine Favoriten</h2>
+          <p>Klicke bei einem Paar auf <b>Merken</b> (oder drücke <kbd>L</kbd>), um es hier zu sammeln.</p>
+          <button class="btn-primary" id="emptyNewBtn" type="button">Paar generieren</button>
+        </div>
+      </section>
+
+      <section id="searchView" class="search-view" hidden aria-live="polite">
+        <div id="searchHead" class="search-head"></div>
+        <div id="searchResults" class="search-results"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Fastmerkel · Gemischtes Doppel &amp; Schüttelreim-Generator</span>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <span>Bilder live von Wikipedia, Wikimedia Commons &amp; Openverse (lokal gecacht)</span>
+      <span class="footer-sep" aria-hidden="true">·</span>
+      <span>Inoffizielles Projekt – nicht mit dem SZ Magazin verbunden · Rechte an „Gemischtes Doppel“ und übernommenen Inhalten bei den jeweiligen Rechteinhabern · <a href="https://github.com/dennismenze/fastmerkel" rel="noopener noreferrer">Quellcode auf GitHub</a></span>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="modal-layer" id="modalLayer" hidden>
+    <div class="modal-backdrop" data-modal-close></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+      <button class="modal-close" type="button" aria-label="Schließen" data-modal-close>×</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="assets/dictionary.js?v=20261217-4"></script>
+  <script src="assets/data.js?v=20261217-4"></script>
+  <script src="assets/images.js?v=20261217-4"></script>
+  <script src="assets/generator.js?v=20261217-4"></script>
+  <script src="assets/app.js?v=20261217-4"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+# Python / tools
+__pycache__/
+*.pyc
+.claude/
+
+# Large downloaded sources and build caches
+tools/cache/
+tools/dicts/
+tools/live_image_cache.json
+
+# Legacy WordPress plugin files (kept locally as reference only)
+button.php
+ecurl.class.php
+fastmerkel.php
+googleimage.php
+import.php
+likeit.php
+nusoap.php
+searchgoosimple.php
+thumb.png

@@ -1,0 +1,1287 @@
+/* Fastmerkel – app logic (data, live images, cards, search, favorites) */
+(function () {
+  'use strict';
+
+  // ------------------------------------------------------------ helpers
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+  const cap = (word) => (word ? word[0].toUpperCase() + word.slice(1) : word);
+  const fmt = (n) => Number(n || 0).toLocaleString('de-DE');
+  const { splitOnset, displayWord } = window.FastmerkelGenerator;
+
+  const store = {
+    get(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch (err) {
+        return fallback;
+      }
+    },
+    set(key, value) {
+      try { localStorage.setItem(key, JSON.stringify(value)); } catch (err) { /* ignore */ }
+    }
+  };
+
+  const KEYS = {
+    fav: 'fm_favorites_v2',
+    reports: 'fm_reports_v1',
+    img: 'fm_imgcache_v1',
+    settings: 'fm_settings_v1'
+  };
+
+  // ------------------------------------------------------------- data
+  const DICT = window.FASTMERKEL_DICT || {};
+  const RAW_DATA = window.FASTMERKEL_DATA || {};
+  const BASE_IMAGES = window.FASTMERKEL_IMAGES || {};
+  const GEN = window.FastmerkelGenerator.createGenerator(DICT);
+  const GEN_STATS = GEN.stats();
+  const curatedCount = RAW_DATA.curatedCount || 0;
+  const curatedQueries = RAW_DATA.curated || [];
+  const rawLines = String(RAW_DATA.raw || '').split('\n').filter(Boolean);
+
+  function canonicalId(pair) {
+    return pair.parts.map((p) => p[0] + p[1]).sort().join('|');
+  }
+
+  function makePair(parts, opts) {
+    opts = opts || {};
+    const p1 = [String(parts[0][0]).toLowerCase(), String(parts[0][1]).toLowerCase()];
+    const p2 = [String(parts[1][0]).toLowerCase(), String(parts[1][1]).toLowerCase()];
+    const queries = (Array.isArray(opts.queries) && opts.queries.length === 2)
+      ? opts.queries.map((q) => String(q).toLowerCase())
+      : [p1[1], p2[1]];
+    const fallbackQueries = (Array.isArray(opts.fallbackQueries) && opts.fallbackQueries.length === 2)
+      ? opts.fallbackQueries.map((q) => String(q).toLowerCase())
+      : [p1[0], p2[0]];
+    const pair = {
+      parts: [p1, p2],
+      words: [displayWord(p1), displayWord(p2)],
+      queries,
+      fallbackQueries,
+      source: opts.source || 'generated'
+    };
+    if (opts.generator) pair.generator = opts.generator;
+    if (opts.swapMode) pair.swapMode = opts.swapMode;
+    if (opts.anchor) pair.anchor = opts.anchor;
+    pair.id = canonicalId(pair);
+    return pair;
+  }
+
+  function normalizeGenerated(genPair) {
+    if (!genPair) return null;
+    return makePair(genPair.parts, {
+      queries: genPair.queries,
+      fallbackQueries: genPair.fallbackQueries,
+      source: genPair.source || 'generated',
+      generator: genPair.generator,
+      swapMode: genPair.swapMode,
+      anchor: genPair.anchor
+    });
+  }
+
+  function parseLegacyLine(line) {
+    const p = String(line).split(',');
+    if (p.length !== 4) return null;
+    return makePair([[p[0], p[1]], [p[2], p[3]]], { source: 'legacy' });
+  }
+
+  const classics = [];
+  for (let i = 0; i < curatedCount && i < rawLines.length; i++) {
+    const p = rawLines[i].split(',');
+    if (p.length !== 4) continue;
+    const cq = curatedQueries[i] || {};
+    classics.push(makePair([[p[0], p[1]], [p[2], p[3]]], {
+      source: 'classic',
+      queries: [cq.q1 || p[1], cq.q2 || p[3]],
+      fallbackQueries: [p[0], p[2]]
+    }));
+  }
+  const legacyLines = rawLines.slice(Math.min(curatedCount, rawLines.length));
+  const legacyCount = legacyLines.length;
+  let legacyLower = null;
+
+  // -------------------------------------------------------- favorites
+  function loadFavorites() {
+    const stored = store.get(KEYS.fav, []);
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(stored)) return out;
+    stored.forEach((item) => {
+      if (!item || !Array.isArray(item.parts) || item.parts.length !== 2) return;
+      try {
+        const pair = makePair(item.parts, item);
+        if (seen.has(pair.id)) return;
+        seen.add(pair.id);
+        pair.savedAt = item.savedAt || Date.now();
+        out.push(pair);
+      } catch (err) { /* skip broken entry */ }
+    });
+    return out;
+  }
+
+  const settings = store.get(KEYS.settings, {}) || {};
+  const state = {
+    tab: 'zufall',
+    pair: null,
+    classicIndex: 0,
+    favIndex: 0,
+    favorites: loadFavorites(),
+    wild: settings.wild === true,
+    searchOpen: false,
+    query: '',
+    searchResults: [],
+    renderedPair: null,
+    modalKind: null,
+    lastFocus: null
+  };
+
+  function persistFavorites() {
+    store.set(KEYS.fav, state.favorites.map((f) => ({
+      parts: f.parts,
+      queries: f.queries,
+      fallbackQueries: f.fallbackQueries,
+      source: f.source,
+      generator: f.generator,
+      swapMode: f.swapMode,
+      anchor: f.anchor,
+      savedAt: f.savedAt
+    })));
+  }
+
+  function saveSettings() {
+    store.set(KEYS.settings, { wild: state.wild });
+  }
+
+  // ----------------------------------------------------- image service
+  function normalizeTerm(term) {
+    return String(term || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  function fetchWithTimeout(url, ms) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+  }
+
+  function acceptableThumb(width, height) {
+    const w = Number(width) || 0;
+    const h = Number(height) || 0;
+    if (!w || !h) return true;
+    const ratio = w / h;
+    return w >= 160 && h >= 120 && ratio <= 2.8 && ratio >= 0.36;
+  }
+
+  function sanitizeEntry(entry) {
+    if (!entry || !entry.u) return null;
+    const u = String(entry.u);
+    if (!/^https?:\/\//i.test(u)) return null;
+    if (u.toLowerCase().split('?')[0].endsWith('.svg')) return null;
+    const out = {
+      u,
+      p: String(entry.p || ''),
+      a: String(entry.a || ''),
+      by: entry.by ? String(entry.by) : ''
+    };
+    out.src = entry.src || (out.a.indexOf('commons.wikimedia.org') !== -1 ? 'commons' : 'wiki');
+    return out;
+  }
+
+  function decodeHtmlText(value) {
+    return String(value || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  const DIRECT_WIKI = 'https://de.wikipedia.org/w/api.php';
+  const DIRECT_COMMONS = 'https://commons.wikimedia.org/w/api.php';
+
+  function directUrl(base, params) {
+    const usp = new URLSearchParams(Object.assign({ format: 'json', formatversion: '2', origin: '*' }, params));
+    return base + '?' + usp.toString();
+  }
+
+  async function directApi(base, params) {
+    const res = await fetchWithTimeout(directUrl(base, params), 12000);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  async function directLookup(term) {
+    try {
+      // 1. exact article title
+      let data = await directApi(DIRECT_WIKI, {
+        action: 'query', redirects: '1', prop: 'pageimages|pageprops',
+        piprop: 'thumbnail', pithumbsize: '720', titles: term
+      });
+      let pages = (data.query && data.query.pages) || [];
+      let page = pages[0];
+      if (page && !('missing' in page) && !(page.pageprops && page.pageprops.disambiguation)) {
+        const thumb = page.thumbnail || {};
+        if (thumb.source && acceptableThumb(thumb.width, thumb.height)) {
+          const title = page.title || term;
+          return {
+            u: thumb.source, p: title,
+            a: 'https://de.wikipedia.org/wiki/' + encodeURIComponent(String(title).replace(/ /g, '_')),
+            src: 'wiki'
+          };
+        }
+      }
+      // 2. article search (only if the title is related to the term)
+      data = await directApi(DIRECT_WIKI, {
+        action: 'query', generator: 'search', gsrsearch: term, gsrlimit: '6', gsrnamespace: '0',
+        prop: 'pageimages|pageprops', piprop: 'thumbnail', pithumbsize: '720'
+      });
+      pages = (data.query && data.query.pages) || [];
+      pages.sort((a, b) => (a.index || 99) - (b.index || 99));
+      for (let i = 0; i < pages.length; i++) {
+        const pg = pages[i];
+        if (pg.pageprops && pg.pageprops.disambiguation) continue;
+        const title = String(pg.title || '');
+        const tl = title.toLowerCase();
+        if (tl.indexOf(term) === -1 && term.indexOf(tl) === -1) continue;
+        const thumb = pg.thumbnail || {};
+        if (thumb.source && acceptableThumb(thumb.width, thumb.height)) {
+          return {
+            u: thumb.source, p: title,
+            a: 'https://de.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')),
+            src: 'wiki'
+          };
+        }
+      }
+      // 3. Wikimedia Commons file search
+      data = await directApi(DIRECT_COMMONS, {
+        action: 'query', generator: 'search', gsrsearch: term + ' filetype:bitmap',
+        gsrnamespace: '6', gsrlimit: '5', prop: 'imageinfo',
+        iiprop: 'url|extmetadata', iiurlwidth: '720'
+      });
+      pages = (data.query && data.query.pages) || [];
+      pages.sort((a, b) => (a.index || 99) - (b.index || 99));
+      for (let i = 0; i < pages.length; i++) {
+        const pg = pages[i];
+        const info = (pg.imageinfo && pg.imageinfo[0]) || {};
+        const url = info.thumburl || info.url || '';
+        if (!url) continue;
+        if (/\.(svg|pdf|djvu|tiff?|webm|ogv)$/i.test(url.split('?')[0])) continue;
+        const meta = info.extmetadata || {};
+        const artist = decodeHtmlText(meta.Artist && meta.Artist.value).slice(0, 120);
+        const lic = decodeHtmlText(meta.LicenseShortName && meta.LicenseShortName.value);
+        let by = [artist, lic].filter(Boolean).join(' · ');
+        by = by ? by + ' · Wikimedia Commons' : 'Wikimedia Commons';
+        const fileTitle = String(pg.title || '').replace(/^File:/, '');
+        return {
+          u: url, p: fileTitle,
+          a: info.descriptionurl || ('https://commons.wikimedia.org/wiki/' + encodeURIComponent(String(pg.title || '').replace(/ /g, '_'))),
+          by, src: 'commons'
+        };
+      }
+      // 4. Openverse (CC-licensed images, best effort)
+      const ov = await fetchWithTimeout('https://api.openverse.org/v1/images/?q=' + encodeURIComponent(term) + '&page_size=6', 12000);
+      if (ov.ok) {
+        const ovData = await ov.json();
+        const ovItems = Array.isArray(ovData.results) ? ovData.results : [];
+        for (let i = 0; i < ovItems.length; i++) {
+          const it = ovItems[i] || {};
+          const img = it.thumbnail || it.url || '';
+          if (!/^https?:\/\//i.test(img)) continue;
+          if (/\.(svg|pdf|djvu|tiff?|webm|ogv)$/i.test(img.split('?')[0])) continue;
+          if (!acceptableThumb(it.width, it.height)) continue;
+          const licLabel = [it.license, it.license_version].filter(Boolean).join(' ').toUpperCase();
+          const byParts = [it.creator ? String(it.creator).slice(0, 80) : '', licLabel, it.source || '', 'Openverse'].filter(Boolean);
+          return {
+            u: img,
+            p: String(it.title || term).replace(/^File:\s*/i, '').slice(0, 110),
+            a: it.foreign_landing_url || it.detail_url || 'https://openverse.org/',
+            by: byParts.join(' · '),
+            src: 'openverse'
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[Fastmerkel] Direkte Bildsuche fehlgeschlagen:', term, err);
+    }
+    return null;
+  }
+
+  const diskImg = (function () {
+    const raw = store.get(KEYS.img, {});
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  })();
+  let diskSaveTimer = null;
+
+  function pruneDiskImg() {
+    const keys = Object.keys(diskImg);
+    if (keys.length <= 480) return;
+    keys.sort((a, b) => ((diskImg[a] && diskImg[a].t) || 0) - ((diskImg[b] && diskImg[b].t) || 0));
+    const drop = keys.length - 420;
+    for (let i = 0; i < drop; i++) delete diskImg[keys[i]];
+  }
+
+  function queueDiskSave() {
+    clearTimeout(diskSaveTimer);
+    diskSaveTimer = setTimeout(() => store.set(KEYS.img, diskImg), 250);
+  }
+
+  function localFresh(item) {
+    if (!item) return false;
+    const age = Date.now() - (item.t || 0);
+    return item.e ? age < 30 * 864e5 : age < 7 * 864e5;
+  }
+
+  const ImageService = {
+    memory: new Map(),
+    pending: new Map(),
+    useServer: (location.protocol === 'http:' || location.protocol === 'https:') &&
+      ['localhost', '127.0.0.1', '::1', '[::1]'].indexOf(location.hostname) !== -1,
+
+    peek(term) {
+      term = normalizeTerm(term);
+      if (!term) return null;
+      if (BASE_IMAGES[term]) return BASE_IMAGES[term];
+      if (this.memory.has(term)) return this.memory.get(term);
+      const item = diskImg[term];
+      if (item && localFresh(item)) {
+        const entry = item.e ? sanitizeEntry(item.e) : null;
+        this.memory.set(term, entry);
+        return entry;
+      }
+      return undefined;
+    },
+
+    lookup(term) {
+      term = normalizeTerm(term);
+      if (!term) return Promise.resolve(null);
+      const known = this.peek(term);
+      if (known !== undefined) return Promise.resolve(known);
+      if (this.pending.has(term)) return this.pending.get(term);
+      const promise = this._live(term).then((raw) => {
+        this.pending.delete(term);
+        if (raw && raw.transient) return null;
+        const entry = raw && raw.u ? sanitizeEntry(raw) : null;
+        this.memory.set(term, entry);
+        diskImg[term] = { e: entry, t: Date.now() };
+        pruneDiskImg();
+        queueDiskSave();
+        return entry;
+      }).catch((err) => {
+        this.pending.delete(term);
+        console.warn('[Fastmerkel] Bildsuche fehlgeschlagen:', term, err);
+        return null;
+      });
+      this.pending.set(term, promise);
+      return promise;
+    },
+
+    async _live(term) {
+      if (this.useServer) {
+        try {
+          const res = await fetchWithTimeout('/api/image?q=' + encodeURIComponent(term), 20000);
+          if (res.status === 503 || res.status === 429 || res.status >= 500) return { transient: true };
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.u) return data;
+            return data && data.transient ? { none: true, transient: true } : { none: true };
+          }
+          if (res.status === 404 || res.status === 405 || res.status === 501) {
+            this.useServer = false;
+          } else {
+            return { none: true };
+          }
+        } catch (err) {
+          this.useServer = false;
+        }
+      }
+      const direct = await directLookup(term);
+      return direct || { none: true };
+    }
+  };
+
+  // --------------------------------------------------------------- icons
+  const ICON = {
+    shuffle: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="m15 15 6 6"/><path d="m4 4 5 5"/></svg>',
+    heart: function (filled) {
+      return filled
+        ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 21.2 4.4 13.9a5.6 5.6 0 0 1 0-7.9 5.5 5.5 0 0 1 7.6-.2 5.5 5.5 0 0 1 7.6.2 5.6 5.6 0 0 1 0 7.9L12 21.2Z"/></svg>'
+        : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.5 4.8 13.6a5.2 5.2 0 0 1 0-7.4 5.1 5.1 0 0 1 7.2-.1 5.1 5.1 0 0 1 7.2.1 5.2 5.2 0 0 1 0 7.4L12 20.5Z"/></svg>';
+    },
+    flag: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg>'
+  };
+
+  // -------------------------------------------------------------- cards
+  function renderPart(comp, key, isWordStart) {
+    const parts = splitOnset(comp);
+    let onText = parts[0];
+    let restText = parts[1];
+    if (isWordStart) {
+      if (onText) onText = cap(onText);
+      else restText = cap(restText);
+    }
+    const onsetHtml = onText ? '<span class="onset onset-' + key + '">' + esc(onText) + '</span>' : '';
+    return '<span class="part part-' + key + '">' + onsetHtml + esc(restText) + '</span>';
+  }
+
+  function wordHtml(parts) {
+    return renderPart(parts[0], 'a', true) + renderPart(parts[1], 'b', false);
+  }
+
+  function componentHtml(comp, key) {
+    const parts = splitOnset(comp);
+    const onText = parts[0] ? cap(parts[0]) : '';
+    const restText = parts[0] ? parts[1] : cap(parts[1]);
+    return '<span class="fpart"><span class="onset onset-' + key + '">' + esc(onText) + '</span>' + esc(restText) + '</span>';
+  }
+
+  function onsetChip(comp, key) {
+    const onset = splitOnset(comp)[0];
+    if (!onset) return '<span class="chip chip-empty">∅</span>';
+    return '<span class="chip"><span class="onset onset-' + key + '">' + esc(cap(onset)) + '</span></span>';
+  }
+
+  const cardEls = [0, 1].map((idx) => {
+    const slot = $('.card-slot[data-card="' + idx + '"]');
+    const card = $('[data-flip]', slot);
+    return {
+      idx,
+      slot,
+      card,
+      tilt: $('[data-tilt]', slot),
+      img: $('.card-img', slot),
+      word: $('.card-word', slot),
+      creditMini: $('.card-credit-mini', slot),
+      fallback: $('.card-fallback', slot),
+      monoA: $('.mono-a', slot),
+      monoB: $('.mono-b', slot),
+      backPair: $('.back-pair', slot),
+      formula: $('.back-formula', slot),
+      swap: $('.back-swap', slot),
+      creditBody: $('.credit-body', slot),
+      token: 0
+    };
+  });
+
+  function setupTilt() {
+    if (!window.matchMedia) return;
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    cardEls.forEach((c) => {
+      c.slot.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch') return;
+        const rect = c.slot.getBoundingClientRect();
+        const px = (e.clientX - rect.left) / rect.width - 0.5;
+        const py = (e.clientY - rect.top) / rect.height - 0.5;
+        const ry = Math.max(-10, Math.min(10, px * 14));
+        const rx = Math.max(-8, Math.min(8, -py * 12));
+        c.tilt.style.setProperty('--ry', ry.toFixed(2) + 'deg');
+        c.tilt.style.setProperty('--rx', rx.toFixed(2) + 'deg');
+      });
+      c.slot.addEventListener('pointerleave', () => {
+        c.tilt.style.setProperty('--rx', '0deg');
+        c.tilt.style.setProperty('--ry', '0deg');
+      });
+    });
+  }
+
+  function initCards() {
+    cardEls.forEach((c) => {
+      c.card.addEventListener('click', (e) => {
+        if (e.target.closest && e.target.closest('a')) return;
+        toggleFlip(c.idx);
+      });
+      c.card.addEventListener('keydown', (e) => {
+        if (e.target !== c.card) return;
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleFlip(c.idx);
+        }
+      });
+    });
+    setupTilt();
+  }
+
+  function toggleFlip(idx, force) {
+    const c = cardEls[idx];
+    if (!c) return;
+    const next = force !== undefined ? !!force : !c.card.classList.contains('is-flipped');
+    c.card.classList.toggle('is-flipped', next);
+    c.card.setAttribute('aria-pressed', next ? 'true' : 'false');
+    c.card.setAttribute('aria-label', (idx === 0 ? 'Erste' : 'Zweite') + ' Karte ' + (next ? 'zurückdrehen' : 'umdrehen'));
+  }
+
+  function resetFlipInstant(card) {
+    if (!card.classList.contains('is-flipped')) return;
+    card.classList.add('no-transition');
+    card.classList.remove('is-flipped');
+    void card.offsetWidth;
+    card.classList.remove('no-transition');
+  }
+
+  function onsetText(comp) {
+    const onset = splitOnset(comp)[0];
+    return onset ? cap(onset) : '∅';
+  }
+
+  function renderMeta(pair, context) {
+    const el = $('#pairMeta');
+    const onsets = [onsetText(pair.parts[0][0]), onsetText(pair.parts[0][1])];
+    const swapHtml = 'Anfangslaute <b>' + esc(onsets[0]) + '</b> ⇄ <b>' + esc(onsets[1]) + '</b> getauscht';
+    let html = '';
+    if (context.kind === 'classic') {
+      html = '<span class="meta-kicker">Klassiker</span><span>Nr. ' + (state.classicIndex + 1) + ' von ' + classics.length + '</span>';
+    } else if (context.kind === 'favorite') {
+      html = '<span class="meta-kicker">Favorit</span><span>' + (state.favIndex + 1) + ' von ' + state.favorites.length + '</span>' +
+        (pair.source === 'classic' ? '<span>· Klassiker</span>' : '');
+    } else if (pair.source === 'legacy') {
+      html = '<span class="meta-kicker">Zufall</span><span>Paar aus der alten Fastmerkel-Liste</span>';
+    } else if (pair.generator === 'wild') {
+      html = '<span class="meta-kicker">Wilder Mix</span><span>zwei Wörter frei kombiniert · ' + swapHtml + '</span>';
+    } else if (pair.generator === 'anchor' && pair.anchor) {
+      html = '<span class="meta-kicker">Zufall</span><span>Fastmerkel aus <b>' + esc(cap(pair.anchor)) + '</b> · ' + swapHtml + '</span>';
+    } else {
+      html = '<span class="meta-kicker">Zufall</span><span>dynamisch generiert · ' + swapHtml + '</span>';
+    }
+    el.innerHTML = html;
+  }
+
+  // ------------------------------------------------------------- images
+  function inferSrc(entry) {
+    if (entry.src) return entry.src;
+    return String(entry.a || '').indexOf('commons.wikimedia.org') !== -1 ? 'commons' : 'wiki';
+  }
+
+  function setPhotoState(c, stateName) {
+    c.card.classList.remove('is-loading', 'is-image-ready', 'is-placeholder');
+    c.card.classList.add('is-' + stateName);
+  }
+
+  function hashHue(text) {
+    let h = 0;
+    for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) >>> 0;
+    return h % 360;
+  }
+
+  function sourceLabel(entry) {
+    const src = inferSrc(entry);
+    if (src === 'commons') return 'Wikimedia Commons';
+    if (src === 'openverse') return 'Openverse';
+    return 'Wikipedia';
+  }
+
+  function setCredit(c, entry, term) {
+    const src = inferSrc(entry);
+    const label = sourceLabel(entry);
+    const short = 'Foto: ' + (entry.p || term) + ' · ' + label;
+    c.creditMini.textContent = short;
+    c.creditMini.title = short;
+    const link = entry.a
+      ? ' <a class="credit-link" href="' + esc(entry.a) + '" target="_blank" rel="noopener noreferrer">Quelle öffnen ↗</a>'
+      : '';
+    const by = entry.by
+      ? '<div class="credit-by">' + esc(entry.by) + '</div>'
+      : '<div class="credit-by">' + (src === 'commons' ? 'Wikimedia Commons' : src === 'openverse' ? 'Openverse' : 'Wikipedia-Artikel') + '</div>';
+    c.creditBody.innerHTML = '<div class="credit-title">' + esc(entry.p || term) + '</div>' + by +
+      '<div class="credit-links">' + link + '</div>';
+  }
+
+  function resetCardPhoto(c, pair, idx) {
+    c.token++;
+    c.img.onload = null;
+    c.img.onerror = null;
+    c.img.removeAttribute('src');
+    c.img.alt = '';
+    setPhotoState(c, 'loading');
+    c.creditMini.textContent = 'Bild wird gesucht …';
+    c.creditMini.title = '';
+    c.creditBody.innerHTML = '<span class="credit-loading">Bild wird gesucht …</span>';
+    const parts = pair.parts[idx];
+    c.monoA.textContent = cap(parts[0][0] || '');
+    c.monoB.textContent = cap(parts[1][0] || '');
+    c.fallback.style.setProperty('--ph-hue', String(hashHue(pair.words[idx])));
+  }
+
+  function showImage(c, entry, term, onFail) {
+    const token = c.token;
+    let failed = false;
+    setPhotoState(c, 'loading');
+    setCredit(c, entry, term);
+    c.img.onload = function () {
+      if (c.token !== token) return;
+      setPhotoState(c, 'image-ready');
+    };
+    c.img.onerror = function () {
+      if (c.token !== token || failed) return;
+      failed = true;
+      c.img.onerror = null;
+      onFail();
+    };
+    c.img.alt = 'Bild zu ' + (entry.p || term);
+    c.img.src = entry.u;
+  }
+
+  function resolveCardMedia(c, pair, idx) {
+    resetCardPhoto(c, pair, idx);
+    const token = c.token;
+    const primary = normalizeTerm(pair.queries[idx]);
+    const fallback = normalizeTerm(pair.fallbackQueries[idx]);
+    const stale = () => c.token !== token;
+    const place = () => {
+      if (stale()) return;
+      setPhotoState(c, 'placeholder');
+      c.creditMini.textContent = 'Kein Bild · Platzhalter';
+      c.creditMini.title = 'Für dieses Wort wurde kein Bild gefunden.';
+      c.creditBody.textContent = 'Kein Bild gefunden – das Motiv wird typografisch dargestellt.';
+    };
+    const tryShow = (entry, term, allowFallback) => {
+      if (stale()) return;
+      showImage(c, entry, term, () => {
+        if (stale()) return;
+        if (allowFallback && fallback && fallback !== term) {
+          ImageService.lookup(fallback).then((fb) => {
+            if (stale()) return;
+            if (fb) tryShow(fb, fallback, false);
+            else place();
+          });
+        } else {
+          place();
+        }
+      });
+    };
+    const known = ImageService.peek(primary);
+    if (known) { tryShow(known, primary, true); return; }
+    if (known === null) {
+      if (fallback && fallback !== primary) {
+        ImageService.lookup(fallback).then((fb) => {
+          if (stale()) return;
+          if (fb) tryShow(fb, fallback, false); else place();
+        });
+      } else {
+        place();
+      }
+      return;
+    }
+    ImageService.lookup(primary).then((entry) => {
+      if (stale()) return;
+      if (entry) { tryShow(entry, primary, true); return; }
+      if (fallback && fallback !== primary) {
+        return ImageService.lookup(fallback).then((fb) => {
+          if (stale()) return;
+          if (fb) tryShow(fb, fallback, false); else place();
+        });
+      }
+      place();
+    });
+  }
+
+  // ------------------------------------------------------- pair rendering
+  function renderPair(pair, context) {
+    if (!pair) return;
+    context = context || {};
+    state.renderedPair = pair;
+    renderMeta(pair, context);
+    const maxLen = Math.max(pair.words[0].length, pair.words[1].length);
+    const lenClass = maxLen <= 11 ? 'len-s' : maxLen <= 15 ? 'len-m' : maxLen <= 19 ? 'len-l' : 'len-xl';
+    for (let i = 0; i < 2; i++) {
+      const c = cardEls[i];
+      const parts = pair.parts[i];
+      resetFlipInstant(c.card);
+      c.card.setAttribute('aria-pressed', 'false');
+      c.card.setAttribute('aria-label', (i === 0 ? 'Erste' : 'Zweite') + ' Karte umdrehen');
+      c.card.classList.remove('len-s', 'len-m', 'len-l', 'len-xl');
+      c.card.classList.add(lenClass);
+      c.word.innerHTML = wordHtml(parts);
+      c.word.title = pair.words[i];
+      c.backPair.innerHTML = wordHtml(pair.parts[0]) + '<span class="pair-arrow">↔</span>' + wordHtml(pair.parts[1]);
+      c.formula.innerHTML = componentHtml(parts[0], 'a') + '<span class="formula-plus">+</span>' + componentHtml(parts[1], 'b');
+      c.swap.innerHTML = '<span class="swap-prefix">Anfangslaute getauscht:</span>' +
+        '<span class="swap-group">' + onsetChip(parts[0], 'a') + '<span class="swap-arrow">⇄</span>' + onsetChip(parts[1], 'b') + '</span>';
+      c.slot.classList.remove('is-dealing');
+      void c.slot.offsetWidth;
+      c.slot.classList.add('is-dealing');
+      resolveCardMedia(c, pair, i);
+    }
+    renderControls();
+    updateFavCount();
+  }
+
+  // ------------------------------------------------------------ controls
+  function isCurrentFavorite() {
+    const pair = state.renderedPair;
+    if (!pair) return false;
+    return state.favorites.some((f) => f.id === pair.id);
+  }
+
+  function updateFavCount() {
+    const count = state.favorites.length;
+    const el = $('#favCount');
+    if (!el) return;
+    el.textContent = String(count);
+    el.hidden = count === 0;
+  }
+
+  function renderControls() {
+    const el = $('#controls');
+    if (!el) return;
+    const tab = state.tab;
+    const liked = isCurrentFavorite();
+    const likeLabel = tab === 'favoriten' ? 'Entfernen' : (liked ? 'Gemerkt' : 'Merken');
+    const likeBtn = '<button class="btn-ghost btn-like' + (liked ? ' is-liked' : '') + '" type="button" data-action="like" aria-pressed="' + (liked ? 'true' : 'false') + '" title="Als Favorit merken (Taste L)">' +
+      ICON.heart(liked) + '<span>' + likeLabel + '</span></button>';
+    const reportBtn = '<button class="btn-ghost" type="button" data-action="report" title="Paar melden (Taste M)">' +
+      ICON.flag + '<span>Melden</span></button>';
+    let html = '';
+    if (tab === 'zufall') {
+      html = '<button class="btn-primary" type="button" data-action="new" title="Neues Paar (Leertaste)">' +
+        ICON.shuffle + '<span>Neues Paar</span><kbd>Leertaste</kbd></button>' +
+        '<label class="switch" title="Zwei Wörter frei kombinieren und die Anfangslaute tauschen"><input type="checkbox" data-action="wild"' + (state.wild ? ' checked' : '') + '>' +
+        '<span class="switch-track"><span class="switch-thumb"></span></span><span class="switch-label">Wilder Mix</span></label>' +
+        likeBtn + reportBtn;
+    } else if (tab === 'klassiker') {
+      html = '<div class="nav-group">' +
+        '<button class="btn-round" type="button" data-action="prev" aria-label="Vorheriger Klassiker" title="Vorheriger (←)">‹</button>' +
+        '<span class="nav-count">Klassiker <b>' + (state.classicIndex + 1) + '</b> / ' + classics.length + '</span>' +
+        '<button class="btn-round" type="button" data-action="next" aria-label="Nächster Klassiker" title="Nächster (→)">›</button></div>' +
+        likeBtn + reportBtn;
+    } else {
+      html = '<div class="nav-group">' +
+        '<button class="btn-round" type="button" data-action="prev" aria-label="Vorheriger Favorit" title="Vorheriger (←)">‹</button>' +
+        '<span class="nav-count">Favorit <b>' + (state.favIndex + 1) + '</b> / ' + state.favorites.length + '</span>' +
+        '<button class="btn-round" type="button" data-action="next" aria-label="Nächster Favorit" title="Nächster (→)">›</button></div>' +
+        likeBtn + reportBtn;
+    }
+    el.innerHTML = html;
+  }
+
+  function newPair() {
+    const generated = normalizeGenerated(GEN.next({ wild: state.wild }));
+    if (!generated) {
+      toast('Kein Paar gefunden – bitte noch einmal versuchen.');
+      return;
+    }
+    state.pair = generated;
+    setTab('zufall');
+  }
+
+  function stepCurrent(dir) {
+    if (state.tab === 'klassiker') {
+      state.classicIndex = (state.classicIndex + dir + classics.length) % classics.length;
+      renderPair(classics[state.classicIndex], { kind: 'classic' });
+    } else if (state.tab === 'favoriten' && state.favorites.length) {
+      state.favIndex = (state.favIndex + dir + state.favorites.length) % state.favorites.length;
+      renderPair(state.favorites[state.favIndex], { kind: 'favorite' });
+    }
+  }
+
+  function primaryAction() {
+    if (state.searchOpen) return;
+    if (state.tab === 'zufall') newPair();
+    else if (state.tab === 'klassiker') stepCurrent(1);
+    else if (state.tab === 'favoriten' && state.favorites.length) stepCurrent(1);
+  }
+
+  function toggleFavoriteCurrent() {
+    const pair = state.renderedPair;
+    if (!pair) return;
+    const idx = state.favorites.findIndex((f) => f.id === pair.id);
+    if (idx >= 0) {
+      state.favorites.splice(idx, 1);
+      persistFavorites();
+      updateFavCount();
+      if (state.tab === 'favoriten') {
+        if (state.favorites.length) {
+          state.favIndex = Math.min(state.favIndex, state.favorites.length - 1);
+        }
+        renderTabView();
+      } else {
+        renderControls();
+      }
+      toast('Aus Favoriten entfernt.');
+      return;
+    }
+    const fav = makePair(pair.parts, {
+      queries: pair.queries,
+      fallbackQueries: pair.fallbackQueries,
+      source: pair.source,
+      generator: pair.generator,
+      swapMode: pair.swapMode,
+      anchor: pair.anchor
+    });
+    fav.savedAt = Date.now();
+    state.favorites.unshift(fav);
+    persistFavorites();
+    updateFavCount();
+    renderControls();
+    toast('Als Favorit gemerkt ♥');
+  }
+
+  // -------------------------------------------------------------- views
+  function showView(name) {
+    $('#pairView').hidden = name !== 'pair';
+    $('#emptyView').hidden = name !== 'empty';
+    $('#searchView').hidden = name !== 'search';
+  }
+
+  function updateTabs() {
+    $$('.tab').forEach((btn) => {
+      const active = btn.dataset.tab === state.tab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+
+  function updateHash(tab) {
+    try {
+      history.replaceState(null, '', '#' + tab);
+    } catch (err) {
+      location.hash = tab;
+    }
+  }
+
+  function renderTabView() {
+    updateTabs();
+    updateFavCount();
+    if (state.tab === 'zufall') {
+      if (!state.pair) state.pair = normalizeGenerated(GEN.next({ wild: state.wild }));
+      showView('pair');
+      renderPair(state.pair, { kind: 'zufall' });
+    } else if (state.tab === 'klassiker') {
+      showView('pair');
+      renderPair(classics[state.classicIndex], { kind: 'classic' });
+    } else {
+      if (!state.favorites.length) {
+        showView('empty');
+        return;
+      }
+      state.favIndex = Math.max(0, Math.min(state.favIndex, state.favorites.length - 1));
+      showView('pair');
+      renderPair(state.favorites[state.favIndex], { kind: 'favorite' });
+    }
+  }
+
+  function clearSearchState() {
+    state.searchOpen = false;
+    state.query = '';
+    const inp = $('#searchInput');
+    if (inp) inp.value = '';
+    const results = $('#searchResults');
+    if (results) results.innerHTML = '';
+  }
+
+  function setTab(tab) {
+    if (!['zufall', 'klassiker', 'favoriten'].includes(tab)) tab = 'zufall';
+    state.tab = tab;
+    updateHash(tab);
+    if (state.searchOpen || state.query) clearSearchState();
+    renderTabView();
+  }
+
+  function closeSearch() {
+    if (!state.searchOpen && !state.query) return;
+    clearSearchState();
+    renderTabView();
+  }
+
+  // ------------------------------------------------------------- search
+  function ensureLegacyLower() {
+    if (!legacyLower) legacyLower = legacyLines.map((line) => line.toLowerCase());
+    return legacyLower;
+  }
+
+  function runSearch(rawQuery) {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    state.query = q;
+    if (!q) {
+      closeSearch();
+      return;
+    }
+    state.searchOpen = true;
+    const results = [];
+    const seen = new Set();
+    const push = (pair, group, extra) => {
+      if (!pair || seen.has(pair.id)) return;
+      seen.add(pair.id);
+      const item = { pair, group };
+      if (extra && typeof extra.classicIndex === 'number') item.classicIndex = extra.classicIndex;
+      results.push(item);
+    };
+    // 1. curated classics
+    for (let i = 0; i < classics.length; i++) {
+      const p = classics[i];
+      const hay = p.parts[0][0] + p.parts[0][1] + ' ' + p.parts[1][0] + p.parts[1][1] + ' ' + p.queries.join(' ');
+      if (hay.indexOf(q) !== -1) push(p, 'classic', { classicIndex: i });
+    }
+    // 2. legacy list (113k pairs)
+    const lower = ensureLegacyLower();
+    const matches = [];
+    for (let i = 0; i < lower.length; i++) {
+      const line = lower[i];
+      if (line.indexOf(q) === -1) continue;
+      const c1 = line.indexOf(',');
+      const c2 = line.indexOf(',', c1 + 1);
+      const c3 = line.indexOf(',', c2 + 1);
+      if (c1 < 0 || c2 < 0 || c3 < 0) continue;
+      const a = line.slice(0, c1);
+      const b = line.slice(c1 + 1, c2);
+      const c = line.slice(c2 + 1, c3);
+      const d = line.slice(c3 + 1);
+      const w1 = a + b;
+      const w2 = c + d;
+      let score = 0;
+      if (b === q || d === q) score += 12;
+      else if (a === q || c === q) score += 10;
+      if (w1.indexOf(q) === 0 || w2.indexOf(q) === 0) score += 8;
+      else if (w1.indexOf(q) !== -1 || w2.indexOf(q) !== -1) score += 3;
+      if (line.indexOf(q) === 0) score += 2;
+      if (matches.length < 500 || score >= 10) matches.push({ i, score });
+    }
+    matches.sort((x, y) => (y.score - x.score) || (x.i - y.i));
+    const legacyLimit = Math.min(matches.length, 22);
+    for (let i = 0; i < legacyLimit; i++) {
+      const pair = parseLegacyLine(legacyLines[matches[i].i]);
+      if (pair) push(pair, 'legacy');
+    }
+    // 3. dynamically from the dictionary
+    const generated = GEN.searchGenerated(q, 12);
+    for (let i = 0; i < generated.length; i++) push(normalizeGenerated(generated[i]), 'generated');
+
+    state.searchResults = results;
+    renderSearchView(q, results);
+    showView('search');
+  }
+
+  function renderSearchView(q, results) {
+    const head = $('#searchHead');
+    const list = $('#searchResults');
+    head.innerHTML = '<h2>Suchergebnisse</h2><p>' + results.length + ' Treffer für „' + esc(q) + '“</p>';
+    if (!results.length) {
+      list.innerHTML = '<div class="search-empty"><p>Keine Treffer für „' + esc(q) + '“ gefunden. Probiere ein kürzeres Wort oder lass dir ein neues Paar generieren.</p>' +
+        '<button class="btn-primary" type="button" data-search-new>Neues Paar generieren</button></div>';
+      return;
+    }
+    const labels = { classic: 'Klassiker', legacy: 'Alte Liste', generated: 'Wörterbuch' };
+    let html = '';
+    results.forEach((res, index) => {
+      const pair = res.pair;
+      html += '<button class="search-row" type="button" data-result="' + index + '">' +
+        '<span class="search-words"><span class="search-word">' + wordHtml(pair.parts[0]) + '</span>' +
+        '<span class="search-pair-arrow">↔</span>' +
+        '<span class="search-word">' + wordHtml(pair.parts[1]) + '</span></span>' +
+        '<span class="search-tag tag-' + res.group + '">' + labels[res.group] + '</span></button>';
+    });
+    list.innerHTML = html;
+  }
+
+  function selectSearchResult(index) {
+    const res = state.searchResults[index];
+    if (!res) return;
+    if (res.group === 'classic' && typeof res.classicIndex === 'number') {
+      state.classicIndex = res.classicIndex;
+      setTab('klassiker');
+    } else {
+      state.pair = makePair(res.pair.parts, {
+        queries: res.pair.queries,
+        fallbackQueries: res.pair.fallbackQueries,
+        source: res.pair.source,
+        generator: res.pair.generator,
+        swapMode: res.pair.swapMode,
+        anchor: res.pair.anchor
+      });
+      setTab('zufall');
+    }
+  }
+
+  let searchTimer = null;
+  function initSearch() {
+    const input = $('#searchInput');
+    if (!input) return;
+    input.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      const value = input.value;
+      if (!value.trim()) {
+        if (state.searchOpen || state.query) closeSearch();
+        return;
+      }
+      searchTimer = setTimeout(() => runSearch(value), 150);
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (input.value) {
+          input.value = '';
+          closeSearch();
+        } else {
+          input.blur();
+        }
+      }
+    });
+    const searchView = $('#searchView');
+    searchView.addEventListener('click', (e) => {
+      if (e.target.closest('[data-search-new]')) {
+        clearSearchState();
+        newPair();
+        return;
+      }
+      const row = e.target.closest('[data-result]');
+      if (row) selectSearchResult(Number(row.dataset.result));
+    });
+  }
+
+  // -------------------------------------------------------------- modal
+  function openModal(kind, html) {
+    state.modalKind = kind;
+    state.lastFocus = document.activeElement;
+    const layer = $('#modalLayer');
+    $('#modalBody').innerHTML = html;
+    layer.hidden = false;
+    document.body.classList.add('modal-open');
+    const panel = $('.modal-panel', layer);
+    requestAnimationFrame(() => {
+      try { panel.focus({ preventScroll: true }); } catch (err) { panel.focus(); }
+    });
+  }
+
+  function closeModal() {
+    const layer = $('#modalLayer');
+    if (layer.hidden) return;
+    layer.hidden = true;
+    document.body.classList.remove('modal-open');
+    state.modalKind = null;
+    $('#modalBody').innerHTML = '';
+    if (state.lastFocus && typeof state.lastFocus.focus === 'function') {
+      try { state.lastFocus.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+    }
+    state.lastFocus = null;
+  }
+
+  function openInfoModal() {
+    const s = GEN_STATS;
+    const html =
+      '<h2 id="modalTitle">Über Fastmerkel</h2>' +
+      '<p class="modal-lead">Ein <b>Gemischtes Doppel</b> (Fastmerkel) entsteht, wenn man die Anfangslaute zweier Wortteile vertauscht – der Rest bleibt gleich.</p>' +
+      '<div class="example-box"><b>Mast</b> + <b>Ferkel</b> &nbsp;→&nbsp; <b>Fast</b> + <b>Merkel</b><br>' +
+      '<span style="color:var(--ink-soft)">Die Anfangslaute M und F tauschen die Plätze.</span><br>' +
+      'Daraus entsteht das Paar <b>Mastferkel</b> &amp; <b>Fastmerkel</b>.</div>' +
+      '<p>Fastmerkel nimmt ein echtes Kompositum aus dem Wörterbuch, teilt es in seine beiden Wortteile und vertauscht deren Anfangslaute – aus „Hausmesse“ wird so „Maushesse“. Jedes Teilwort beider Wörter ist ein echtes Wort. Mit <b>Wilder Mix</b> werden zwei beliebige Wörter frei zu einem neuen Paar kombiniert und ebenso vertauscht. Die Kartenbilder werden live bei Wikipedia, Wikimedia Commons und Openverse gesucht; Gefundenes bleibt lokal im Cache.</p>' +
+      '<div class="stat-grid">' +
+        '<div><span class="stat-num">' + fmt(s.dictionaryWords) + '</span><span class="stat-lbl">Wortformen</span></div>' +
+        '<div><span class="stat-num">' + fmt(s.groupCount) + '</span><span class="stat-lbl">Reimgruppen</span></div>' +
+        '<div><span class="stat-num">' + fmt(s.anchorCount) + '</span><span class="stat-lbl">echte Komposita</span></div>' +
+        '<div><span class="stat-num">' + fmt(legacyCount + classics.length) + '</span><span class="stat-lbl">Paare (Liste + Klassiker)</span></div>' +
+      '</div>' +
+      '<h3>Tastatur</h3>' +
+      '<ul class="key-list">' +
+        '<li><span><kbd>Leertaste</kbd> / <kbd>N</kbd> neues Paar</span></li>' +
+        '<li><span><kbd>1</kbd> <kbd>2</kbd> Karte umdrehen</span></li>' +
+        '<li><span><kbd>L</kbd> merken · <kbd>M</kbd> melden</span></li>' +
+        '<li><span><kbd>/</kbd> suchen · <kbd>I</kbd> Info</span></li>' +
+        '<li><span><kbd>←</kbd> <kbd>→</kbd> blättern (Klassiker/Favoriten)</span></li>' +
+        '<li><span><kbd>Esc</kbd> Suche/Modal schließen</span></li>' +
+      '</ul>' +
+      '<h3>Daten &amp; Bilder</h3>' +
+      '<h3>Hinweis &amp; Rechte</h3>' +
+      '<p class="modal-small"><b>Fastmerkel ist ein inoffizielles Fan- und Hobbyprojekt.</b> Es steht in keiner Verbindung zum SZ Magazin, zur Süddeutschen Zeitung oder zu den Autoren des ursprünglichen WordPress-Plugins. Alle Rechte an „Gemischtes Doppel“, den übernommenen klassischen Paaren, Namen und sonstigen Inhalten liegen bei den jeweiligen Rechteinhabern. Die Nutzung erfolgt ohne Gewähr und ohne Anspruch auf Vollständigkeit.</p>' +
+      '<p class="modal-small">Wortlisten: davidak/wortliste (GPL-3.0), German-Words-Library und all-the-german-words (Wiktionary, CC BY-SA), LibreOffice de_DE_frami / igerman98 (GPL). Bilder: Wikipedia-Artikelbilder, Wikimedia-Commons- und Openverse-Suche; Autoren und Lizenzen stehen auf der Rückseite jeder Karte. Favoriten, Meldungen und der Bild-Cache liegen nur lokal in deinem Browser (beim lokalen Server zusätzlich in <code>tools/live_image_cache.json</code>). Der Quellcode dieses Projekts steht unter der MIT-Lizenz; für die genannten Daten- und Bildquellen gelten deren Lizenzen.</p>' +
+      '<div class="modal-actions"><button class="btn-primary" type="button" data-modal-close>Alles klar</button></div>';
+    openModal('info', html);
+  }
+
+  function openReportModal() {
+    const pair = state.renderedPair;
+    if (!pair) return;
+    const html =
+      '<h2 id="modalTitle">Paar melden</h2>' +
+      '<p class="modal-lead">' + wordHtml(pair.parts[0]) + ' <span style="color:var(--ink-faint)">↔</span> ' + wordHtml(pair.parts[1]) + '</p>' +
+      '<form id="reportForm" novalidate>' +
+        '<label class="field-label" for="reportReason">Was stimmt nicht?</label>' +
+        '<select id="reportReason" class="field">' +
+          '<option value="Kein echtes Wort / Unsinn">Kein echtes Wort / Unsinn</option>' +
+          '<option value="Bild passt nicht">Bild passt nicht</option>' +
+          '<option value="Rechtschreibung / Zeichenfehler">Rechtschreibung / Zeichenfehler</option>' +
+          '<option value="Unangemessen">Unangemessen</option>' +
+          '<option value="Sonstiges">Sonstiges</option>' +
+        '</select>' +
+        '<label class="field-label" for="reportNote">Anmerkung (optional)</label>' +
+        '<textarea id="reportNote" class="field" rows="3" maxlength="400" placeholder="z. B. Bild zeigt etwas anderes …"></textarea>' +
+        '<p class="modal-small" style="margin-top:10px">Die Meldung wird lokal in deinem Browser gespeichert.</p>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-ghost" type="button" data-modal-close>Abbrechen</button>' +
+          '<button class="btn-primary" type="submit">Meldung speichern</button>' +
+        '</div>' +
+      '</form>';
+    openModal('report', html);
+    const select = $('#reportReason');
+    if (select) select.focus();
+  }
+
+  function submitReport(reason, note) {
+    const pair = state.renderedPair;
+    if (!pair) return;
+    const stored = store.get(KEYS.reports, []);
+    const list = Array.isArray(stored) ? stored : [];
+    list.push({
+      words: pair.words,
+      parts: pair.parts,
+      reason: reason || 'Sonstiges',
+      note: String(note || '').trim().slice(0, 400),
+      ts: Date.now()
+    });
+    while (list.length > 300) list.shift();
+    store.set(KEYS.reports, list);
+    closeModal();
+    toast('Danke! Die Meldung wurde lokal gespeichert.');
+  }
+
+  function initModal() {
+    const layer = $('#modalLayer');
+    layer.addEventListener('click', (e) => {
+      if (e.target.closest('[data-modal-close]')) closeModal();
+    });
+    layer.addEventListener('submit', (e) => {
+      if (e.target && e.target.id === 'reportForm') {
+        e.preventDefault();
+        submitReport(
+          $('#reportReason') ? $('#reportReason').value : 'Sonstiges',
+          $('#reportNote') ? $('#reportNote').value : ''
+        );
+      }
+    });
+  }
+
+  // -------------------------------------------------------------- toast
+  let toastTimer = null;
+  function toast(message) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.add('is-visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('is-visible'), 2400);
+  }
+
+  // ------------------------------------------------------- controls/tabs
+  function initControls() {
+    const controls = $('#controls');
+    controls.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      if (action === 'new') newPair();
+      else if (action === 'like') toggleFavoriteCurrent();
+      else if (action === 'report') openReportModal();
+      else if (action === 'prev') stepCurrent(-1);
+      else if (action === 'next') stepCurrent(1);
+    });
+    controls.addEventListener('change', (e) => {
+      if (e.target && e.target.matches('[data-action="wild"]')) {
+        state.wild = !!e.target.checked;
+        saveSettings();
+        toast(state.wild ? 'Wilder Mix an – zwei Wörter frei kombiniert, Anfangslaute getauscht.' : 'Wilder Mix aus – echtes Kompositum aus dem Wörterbuch.');
+        if (state.tab === 'zufall') newPair();
+      }
+    });
+    const emptyBtn = $('#emptyNewBtn');
+    if (emptyBtn) emptyBtn.addEventListener('click', () => newPair());
+    const infoBtn = $('#btnInfo');
+    if (infoBtn) infoBtn.addEventListener('click', openInfoModal);
+  }
+
+  function initTabs() {
+    $$('.tab').forEach((btn) => {
+      btn.addEventListener('click', () => setTab(btn.dataset.tab));
+    });
+    const brand = $('.brand');
+    if (brand) {
+      brand.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (state.tab === 'zufall') newPair();
+        else setTab('zufall');
+      });
+    }
+  }
+
+  // ----------------------------------------------------------- keyboard
+  function initKeyboard() {
+    document.addEventListener('keydown', (e) => {
+      const modalOpen = !$('#modalLayer').hidden;
+      if (e.key === 'Escape') {
+        if (modalOpen) { e.preventDefault(); closeModal(); return; }
+        if (state.searchOpen) {
+          e.preventDefault();
+          const inp = $('#searchInput');
+          if (inp) inp.value = '';
+          closeSearch();
+          return;
+        }
+        return;
+      }
+      if (modalOpen) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+      if (typing) return;
+      const interactive = t && t.closest && t.closest('button, a, [role="button"]');
+      const key = e.key;
+      if (key === ' ' || e.code === 'Space') {
+        if (interactive) return;
+        e.preventDefault();
+        primaryAction();
+        return;
+      }
+      const k = String(key || '').toLowerCase();
+      if (k === 'n') { e.preventDefault(); primaryAction(); }
+      else if (k === '1') { if (!state.searchOpen) toggleFlip(0); }
+      else if (k === '2') { if (!state.searchOpen) toggleFlip(1); }
+      else if (k === 'l') { if (!state.searchOpen) { e.preventDefault(); toggleFavoriteCurrent(); } }
+      else if (k === 'm') { if (!state.searchOpen) { e.preventDefault(); openReportModal(); } }
+      else if (k === 'i') { e.preventDefault(); openInfoModal(); }
+      else if (k === '/') {
+        e.preventDefault();
+        const inp = $('#searchInput');
+        if (inp) { inp.focus(); inp.select(); }
+      } else if (key === 'ArrowLeft') {
+        if (!state.searchOpen && (state.tab === 'klassiker' || state.tab === 'favoriten')) {
+          e.preventDefault();
+          stepCurrent(-1);
+        }
+      } else if (key === 'ArrowRight') {
+        if (!state.searchOpen && (state.tab === 'klassiker' || state.tab === 'favoriten')) {
+          e.preventDefault();
+          stepCurrent(1);
+        }
+      }
+    });
+    window.addEventListener('hashchange', () => {
+      const tab = (location.hash || '').replace('#', '');
+      if (['zufall', 'klassiker', 'favoriten'].includes(tab) && tab !== state.tab) {
+        state.tab = tab;
+        clearSearchState();
+        renderTabView();
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- init
+  function init() {
+    initCards();
+    initTabs();
+    initSearch();
+    initControls();
+    initModal();
+    initKeyboard();
+    const hashTab = (location.hash || '').replace('#', '');
+    if (['zufall', 'klassiker', 'favoriten'].includes(hashTab)) state.tab = hashTab;
+    renderTabView();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
