@@ -1,5 +1,5 @@
 'use strict';
-// Run all tests:  node --test tests/
+// Run all tests:  node --test
 const test = require('node:test');
 const assert = require('node:assert/strict');
 

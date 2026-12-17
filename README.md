@@ -122,7 +122,7 @@ JavaScript-Syntax und führt die Tests aus; er blockiert die Veröffentlichung n
 ## Tests
 
 ```powershell
-node --test tests/
+node --test
 ```
 
 Prüft Generator (Regel, Lautgleichheit, nur echte Wörter, Anker-Pool), die
@@ -143,7 +143,7 @@ web/                      statische Website (index.html, assets/, favicon.svg)
   assets/images.js        vorberechnete Bildmap
   assets/styles.css       Memorykarten-Design
 serve.py                  kleiner lokaler Webserver
-tests/                    Node-Tests (node --test tests/)
+tests/                    Node-Tests (node --test)
 tools/                    Build-Skripte (Wörterbuch, Daten, Bildmap)
 list.txt                  historische Paarliste (Referenz)
 .github/workflows/        GitHub-Pages-Deployment + Tests

@@ -34,7 +34,7 @@ jobs:
         run: for f in web/assets/*.js; do node --check "$f"; done
 
       - name: Run tests
-        run: node --test tests/
+        run: node --test
 
   deploy:
     environment:
