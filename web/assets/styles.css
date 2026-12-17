@@ -37,6 +37,7 @@ body {
 body.modal-open { overflow: hidden; }
 
 button, input, select, textarea { font-family: inherit; }
+button, a, [role="button"] { -webkit-tap-highlight-color: transparent; }
 
 [hidden] { display: none !important; }
 
@@ -257,6 +258,8 @@ kbd {
   justify-content: center;
 }
 
+.main.is-top { justify-content: flex-start; padding-top: 18px; }
+
 .pair-view {
   width: 100%;
   display: flex;
@@ -290,6 +293,17 @@ kbd {
   text-transform: uppercase;
 }
 .pair-meta b { color: var(--ink); }
+.meta-sound {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(14, 124, 133, 0.1);
+  color: var(--teal);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: help;
+}
 
 /* ----------------------------------------------------------------- stage */
 .stage {
@@ -913,6 +927,164 @@ kbd {
 }
 .search-empty p { margin: 0 0 14px; }
 
+/* -------------------------------------------------------------- mode bar */
+.mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 3px 12px 3px 14px;
+  border-radius: 999px;
+  border: 1px dashed rgba(31, 37, 50, 0.2);
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+.mode-bar[hidden] { display: none; }
+.mode-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.mode-bar .switch { padding: 4px 6px; }
+.mode-desc { color: var(--ink-soft); }
+
+/* ------------------------------------------------------------- community */
+.community-view {
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 6px 0 20px;
+}
+.community-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 20px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.community-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  letter-spacing: -0.01em;
+}
+.community-sub { margin: 2px 0 0; color: var(--ink-soft); font-size: 13.5px; max-width: 460px; }
+.community-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 253, 248, 0.72);
+}
+.segmented button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.segmented button.is-active { background: var(--ink); color: var(--paper); }
+.segmented button:focus-visible { outline: 2px solid rgba(14, 124, 133, 0.6); outline-offset: 2px; }
+.community-tools .btn-ghost:disabled { opacity: 0.55; cursor: progress; }
+.community-status {
+  min-height: 22px;
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--ink-faint);
+}
+.community-status.is-error { color: var(--red); }
+.community-list { display: flex; flex-direction: column; gap: 8px; }
+.community-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 12px 11px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(31, 37, 50, 0.09);
+  background: rgba(255, 253, 248, 0.82);
+  box-shadow: 0 4px 10px -8px rgba(45, 35, 20, 0.35);
+  transition: transform 0.15s, box-shadow 0.15s, background 0.15s, border-color 0.15s;
+}
+.community-open {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.community-open:focus-visible { outline: 2px solid rgba(14, 124, 133, 0.6); outline-offset: 3px; }
+.community-row:hover {
+  background: var(--paper);
+  border-color: rgba(31, 37, 50, 0.2);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 18px -10px rgba(45, 35, 20, 0.42);
+}
+.community-row .search-words { flex: 1 1 auto; min-width: 0; }
+.community-rank {
+  flex: 0 0 auto;
+  min-width: 26px;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink-faint);
+}
+.community-when { flex: 0 0 auto; font-size: 11.5px; color: var(--ink-faint); white-space: nowrap; }
+.like-chip {
+  appearance: none;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 62px;
+  justify-content: center;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(31, 37, 50, 0.16);
+  background: rgba(255, 253, 248, 0.9);
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s, transform 0.12s;
+}
+.like-chip b { color: var(--ink); font-weight: 700; }
+.like-chip:hover { border-color: rgba(185, 58, 47, 0.45); color: var(--red); transform: scale(1.04); }
+.like-chip.is-liked { color: var(--red); background: #fff4f1; border-color: rgba(185, 58, 47, 0.34); }
+.like-chip:focus-visible { outline: 2px solid rgba(14, 124, 133, 0.6); outline-offset: 2px; }
+.community-empty {
+  padding: 30px 24px;
+  border-radius: 16px;
+  background: rgba(255, 253, 248, 0.72);
+  border: 1px dashed rgba(31, 37, 50, 0.2);
+  text-align: center;
+  color: var(--ink-soft);
+}
+.community-empty p { margin: 0 0 14px; }
+.community-push { margin-top: 14px; text-align: center; }
+.community-foot {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+.community-foot p { margin: 6px 0 0; max-width: 640px; }
+.community-foot .switch { padding-left: 0; }
+
 /* ---------------------------------------------------------------- footer */
 .footer {
   padding: 10px 24px 18px;
@@ -1149,6 +1321,13 @@ textarea.field { resize: vertical; min-height: 76px; }
   .hint-line kbd { display: none; }
   .footer { font-size: 10px; padding: 8px 14px 14px; }
   .search-row { padding: 11px 13px; flex-wrap: wrap; }
+  .mode-bar { margin-bottom: 8px; font-size: 11.5px; padding: 2px 8px 2px 12px; }
+  .mode-desc { display: none; }
+  .community-head h2 { font-size: 24px; }
+  .community-row { gap: 9px; padding: 9px 8px 9px 11px; }
+  .community-rank { min-width: 18px; font-size: 15px; }
+  .community-when { display: none; }
+  .like-chip { min-width: 54px; padding: 6px 10px; }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .key-list { grid-template-columns: 1fr; }
   .modal-panel { padding: 24px 18px 20px; }

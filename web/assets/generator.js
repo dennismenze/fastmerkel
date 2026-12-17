@@ -9,17 +9,24 @@
  *
  *   Example: Mast + ferkel  ->  Fast + merkel   (Mastferkel / Fastmerkel)
  *
- * Every pair produced here follows exactly this rule. Two modes:
+ * Sound counts, not spelling: the swapped words may use a phonetically
+ * identical spelling of the remainder (German homophones) so that both
+ * swapped parts are real words:
+ *   Plan + wagen  ->  Wahn + plagen   (not "Wan": the remainder of "Plan"
+ *                                      sounds like "ahn", as in "Wahn")
+ *
+ * Every pair produced here follows this rule. Two modes:
  *   - anchor: W1 is a real compound word from the dictionary
  *             (window.FASTMERKEL_DICT.anchors), e.g. "hausmeister".
- *   - wild:   W1 is freely combined from two real words; both parts of
- *             W1 and of W2 are dictionary words.
+ *   - wild:   W1 is freely combined from two real words; all four parts
+ *             of the pair are real dictionary words.
  *
- * Preference when picking pairs:
- *   The swapped parts of W2 must also be real dictionary words, so both
- *   words of a pair are built only from real words (e.g. Fast + Merkel,
- *   not a made-up string). Pairs whose swapped parts are common words
- *   are preferred; pairs with rarer dictionary words are mixed in.
+ * Word ranks (suffix flags in the dictionary payload):
+ *   3 = "!!!" German everyday word, 2 = "!!" broadly attested,
+ *   1 = "!" high-quality word,      0 = any dictionary word.
+ * A homophone spelling is only substituted when it is an everyday German
+ * word (rank 3) and the literal spelling is not itself a well attested
+ * word (rank < 2). That turns "Wan" into "Wahn" but keeps "Waise".
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -31,15 +38,21 @@
   'use strict';
 
   const VOWELS = new Set(['a', 'e', 'i', 'o', 'u', 'ä', 'ö', 'ü', 'y']);
-  const TIER_WEIGHTS = [0.46, 0.28, 0.13, 0.08, 0.05];
+  const TIER_WEIGHTS = [0.55, 0.30, 0.10, 0.05];
   const MODE = { ANCHOR: 'anchor', WILD: 'wild' };
   const BLOCKED = ['pimmel', 'fick', 'sex', 'huren', 'kack', 'piss', 'arsch', 'titten', 'nazi', 'hitler', 'fotze', 'muschi', 'bordell', 'swast', 'schwanz', 'vergewalt', 'missbrauch', 'mord', 'töten', 'kotzen', 'neger', 'zigeuner'];
-  // Acceptance probability per quality class (only 0 and 1 are used):
-  //   0 = both swapped parts are common words
-  //   1 = both swapped parts are dictionary words (rarer forms)
-  // Classes 2 and 3 (a swapped part is not a word) are never returned.
-  const ACCEPT = [1, 0.15];
-  const MAX_QUALITY = 1;
+  // Word ranks used throughout (see the file header).
+  const RANK_COMMON = 3;   // "!!!" German everyday word
+  const RANK_CORE = 2;     // "!!"  broadly attested
+  // Quality class of a pair, judged by the weaker of the two swapped words
+  // (the anchor tiers in the dictionary are built per class):
+  //   0 = both are German everyday words
+  //   1 = both are broadly attested words
+  //   2 = both are high-quality dictionary words
+  //   3 = both are (rarer) dictionary words
+  // A pair where a swapped part is not a word at all is never returned.
+  const MAX_QUALITY = 3;
+  const REJECT = 9;
 
   function splitOnset(word) {
     const w = String(word).toLowerCase();
@@ -49,12 +62,73 @@
     return [w.slice(0, i), w.slice(i)];
   }
 
+  // Coarse German phonetic key for spelling variants that sound identical
+  // (or practically identical) in Standard German. It is deliberately
+  // conservative: only well-known silent-letter / vowel-length variants,
+  // diphthong spellings and final devoicing are merged.
+  function phoneticKey(value) {
+    let s = String(value || '').toLowerCase();
+    if (!s) return '';
+    // consonant digraphs with the same sound (Stadt/Statt, Maß/Mass)
+    s = s.replace(/ph/g, 'f').replace(/th/g, 't').replace(/dt/g, 't').replace(/ß/g, 'ss');
+    // silent Dehnungs-h after a vowel (Bahn -> ban, sehen -> seen);
+    // h in ch/sch is untouched because it follows a consonant
+    s = s.replace(/([aeiouäöüy])h/g, '$1');
+    // Protect diphthongs before collapsing "ie" so Eier/Feier stay intact.
+    s = s.replace(/ei/g, '\uE000').replace(/ey/g, '\uE000')
+         .replace(/ay/g, '\uE000').replace(/ai/g, '\uE000');
+    s = s.replace(/eu/g, '\uE001').replace(/äu/g, '\uE001');
+    // long i spellings and doubled vowels
+    s = s.replace(/ie/g, 'i');
+    s = s.replace(/aa/g, 'a').replace(/ee/g, 'e').replace(/oo/g, 'o');
+    // x / chs sound like ks (Fuchs / Fux)
+    s = s.replace(/chs/g, 'ks').replace(/x/g, 'ks');
+    s = s.replace(/\uE000/g, 'ai').replace(/\uE001/g, 'oi');
+    // final devoicing (Rad/Rat, Bund/bunt)
+    const last = s.charAt(s.length - 1);
+    if (last === 'd') s = s.slice(0, -1) + 't';
+    else if (last === 'b') s = s.slice(0, -1) + 'p';
+    else if (last === 'g') s = s.slice(0, -1) + 'k';
+    return s;
+  }
+
   function capitalize(word) {
     return word ? word[0].toUpperCase() + word.slice(1) : word;
   }
 
   function displayWord(parts) {
     return capitalize(parts[0].toLowerCase()) + parts[1].toLowerCase();
+  }
+
+  // Does [[a, c], [a2, c2]] follow the swap rule (in either direction)?
+  // The onsets trade places; the remainders must sound the same.
+  // Returns null if not, otherwise the spelling differences that were needed
+  // to make the swapped words real words, e.g. [['wan', 'wahn']].
+  function swapNotes(parts) {
+    if (!Array.isArray(parts) || parts.length !== 2) return null;
+    const w = parts.map(function (p) { return [String(p[0]).toLowerCase(), String(p[1]).toLowerCase()]; });
+    function check(x, y, x2, y2) {
+      const sx = splitOnset(x);
+      const sy = splitOnset(y);
+      const sx2 = splitOnset(x2);
+      const sy2 = splitOnset(y2);
+      if (sx[0] === sy[0] || !sx[1] || !sy[1]) return null;
+      if (phoneticKey(sx[1]) === phoneticKey(sy[1])) return null;
+      if (sx2[0] !== sy[0] || sy2[0] !== sx[0]) return null;
+      if (phoneticKey(sx2[1]) !== phoneticKey(sx[1]) || phoneticKey(sy2[1]) !== phoneticKey(sy[1])) return null;
+      const notes = [];
+      if (sx2[1] !== sx[1]) notes.push([sy[0] + sx[1], x2]);
+      if (sy2[1] !== sy[1]) notes.push([sx[0] + sy[1], y2]);
+      return notes;
+    }
+    const forward = check(w[0][0], w[0][1], w[1][0], w[1][1]);
+    const backward = check(w[1][0], w[1][1], w[0][0], w[0][1]);
+    if (forward && backward) return backward.length < forward.length ? backward : forward;
+    return forward || backward;
+  }
+
+  function isSwapPair(parts) {
+    return swapNotes(parts) !== null;
   }
 
   function pairKey(pair) {
@@ -69,42 +143,99 @@
       throw new Error('FastmerkelGenerator: dictionary payload missing');
     }
 
-    // Parse rhyme groups and build compact lookup tables:
-    //   rem -> { any: Map(onset -> word), hi: Map(onset -> word) }
-    const lookups = new Map();
-    let groupCount = 0;
+    // Parse rhyme groups into a phonetic lookup table:
+    //   phoneticKey(remainder) -> Map(onset -> [candidate, ...])
+    // A candidate is { word, rem, rank } where rank is:
+    //   0 = dictionary word, 1 = high quality ('!'), 2 = broadly attested ('!!'),
+    //   3 = German everyday word ('!!!').
+    const soundLookups = new Map();
     let memberCount = 0;
-    Object.keys(dict.groups).forEach(function (rem) {
-      const any = new Map();
-      const hi = new Map();
+    let commonWordCount = 0;
+    const groupKeys = Object.keys(dict.groups);
+    groupKeys.forEach(function (rem) {
+      const pk = phoneticKey(rem);
+      let byOnset = soundLookups.get(pk);
+      if (!byOnset) {
+        byOnset = new Map();
+        soundLookups.set(pk, byOnset);
+      }
       dict.groups[rem].forEach(function (encoded) {
-        const isHi = encoded.endsWith('!');
-        const raw = isHi ? encoded.slice(0, -1) : encoded;
+        let flags = 0;
+        while (flags < encoded.length && encoded.charAt(encoded.length - 1 - flags) === '!') flags++;
+        const raw = flags ? encoded.slice(0, -flags) : encoded;
         if (!raw) return;
         const low = raw.toLowerCase();
         const onset = splitOnset(low)[0];
-        if (!any.has(onset)) any.set(onset, low);
-        if (isHi && !hi.has(onset)) hi.set(onset, low);
+        const rank = Math.min(flags, RANK_COMMON);
+        const noun = raw.charAt(0) !== raw.charAt(0).toLowerCase();
+        let arr = byOnset.get(onset);
+        if (!arr) {
+          arr = [];
+          byOnset.set(onset, arr);
+        }
+        arr.push({ word: low, rem: rem, rank: rank, noun: noun });
         memberCount++;
+        if (rank >= RANK_COMMON) commonWordCount++;
       });
-      if (any.size >= 2) {
-        lookups.set(rem, { any: any, hi: hi });
-        groupCount++;
-      }
     });
 
-    // Groups that contain at least two high-quality words of handy length.
-    // Used for "Wilder Mix": two groups that share two onsets yield two
-    // freely combined words whose four parts are all real words.
+    // Preference between homophone spellings: the most common word first,
+    // then the one whose spelling is closest to the literal remainder.
+    function betterCandidate(cand, best, targetRem) {
+      if (!best) return true;
+      if (cand.rank !== best.rank) return cand.rank > best.rank;
+      if (targetRem) {
+        const candGap = Math.abs(cand.rem.length - targetRem.length);
+        const bestGap = Math.abs(best.rem.length - targetRem.length);
+        if (candGap !== bestGap) return candGap < bestGap;
+      }
+      if (cand.word.length !== best.word.length) return cand.word.length < best.word.length;
+      return cand.word < best.word;
+    }
+
+    // Find the real word for onset + remainder *sound*. The onset spelling
+    // stays exactly the same (W + "an" -> W + "ahn" -> "Wahn"); only the
+    // remainder may use a homophonic spelling, and only if
+    //   - the literal spelling ("Wan") is no well attested word, and
+    //   - the homophone ("Wahn") is a German everyday noun.
+    // Otherwise the literal spelling is used (if it is a word at all).
+    function soundWord(onset, rem) {
+      const byOnset = soundLookups.get(phoneticKey(rem));
+      if (!byOnset) return null;
+      const arr = byOnset.get(onset);
+      if (!arr || !arr.length) return null;
+      let exact = null;
+      let alt = null;
+      for (let i = 0; i < arr.length; i++) {
+        const cand = arr[i];
+        if (cand.rem === rem) {
+          exact = cand;
+        } else if (cand.rank >= RANK_COMMON && cand.noun && betterCandidate(cand, alt, rem)) {
+          alt = cand;
+        }
+      }
+      if (exact && exact.rank >= RANK_CORE) return exact;
+      return alt || exact;
+    }
+
+    // Groups used for "Wilder Mix": German everyday nouns that share a
+    // phonetic remainder, collected per onset (compounds are noun + noun).
     const wildGroups = [];
-    lookups.forEach(function (lk, rem) {
-      if (rem.length < 2 || rem.length > 7) return;
+    soundLookups.forEach(function (byOnset) {
       const hi = new Map();
-      lk.hi.forEach(function (low, onset) {
-        if (low.length >= 3 && low.length <= 11 && onset.length <= 4) hi.set(onset, low);
+      byOnset.forEach(function (arr, onset) {
+        if (onset.length > 4) return;
+        const words = [];
+        for (let i = 0; i < arr.length; i++) {
+          const c = arr[i];
+          if (c.rank < RANK_COMMON || !c.noun) continue;
+          if (c.word.length < 3 || c.word.length > 10) continue;
+          words.push(c);
+        }
+        if (words.length) hi.set(onset, words);
       });
       if (hi.size >= 2) {
-        wildGroups.push({ rem: rem, hi: hi, onsets: Array.from(hi.keys()) });
+        wildGroups.push({ hi: hi, onsets: Array.from(hi.keys()) });
       }
     });
 
@@ -135,38 +266,43 @@
       }
     }
 
-    // 0 = not a dictionary word, 1 = dictionary word, 2 = common word ('!')
-    function wordLevel(word) {
-      const parts = splitOnset(word);
-      const lk = lookups.get(parts[1]);
-      if (!lk) return 0;
-      if (lk.hi.has(parts[0])) return 2;
-      if (lk.any.has(parts[0])) return 1;
-      return 0;
-    }
-
-    // Apply the Fastmerkel rule: swap the onsets of A and C.
+    // Apply the Fastmerkel rule: swap the onsets of A and C. The remainders
+    // stay phonetically identical, but may use a homophonic spelling so the
+    // swapped parts are real (and preferably common) German words.
     // Returns null if nothing would change (identical onsets).
     function swapParts(A, C) {
-      const sa = splitOnset(A);
-      const sc = splitOnset(C);
+      const a = String(A).toLowerCase();
+      const c = String(C).toLowerCase();
+      const sa = splitOnset(a);
+      const sc = splitOnset(c);
       if (sa[0] === sc[0]) return null;
-      const a2 = sc[0] + sa[1];
-      const c2 = sa[0] + sc[1];
+      if (!sa[1] || !sc[1]) return null;
+      // Same remainder on both sides (Auf+Lauf): swapping the onsets would only
+      // put the two parts in reverse order.
+      if (phoneticKey(sa[1]) === phoneticKey(sc[1])) return null;
+      const naiveA2 = sc[0] + sa[1];
+      const naiveC2 = sa[0] + sc[1];
+      const candA2 = soundWord(sc[0], sa[1]);
+      const candC2 = soundWord(sa[0], sc[1]);
+      const a2 = candA2 ? candA2.word : naiveA2;
+      const c2 = candC2 ? candC2.word : naiveC2;
       if (!a2 || !c2) return null;
       return {
-        a: A, c: C, a2: a2, c2: c2,
+        a: a, c: c, a2: a2, c2: c2,
         o1: sa[0], o2: sc[0],
-        level1: wordLevel(a2), level2: wordLevel(c2)
+        rank1: candA2 ? candA2.rank : -1,
+        rank2: candC2 ? candC2.rank : -1,
+        homophone: a2 !== naiveA2 || c2 !== naiveC2
       };
     }
 
+    // Quality class of a pair, judged by the weaker swapped word.
     function qualityOf(info) {
-      const l1 = info.level1;
-      const l2 = info.level2;
-      if (l1 && l2) return (l1 === 2 && l2 === 2) ? 0 : 1;
-      if (l1 || l2) return 2;
-      return 3;
+      const weakest = Math.min(info.rank1, info.rank2);
+      if (weakest < 0) return REJECT;
+      if (weakest >= RANK_COMMON) return 0;
+      if (weakest >= RANK_CORE) return 1;
+      return weakest >= 1 ? 2 : 3;
     }
 
     function buildPair(info, extra) {
@@ -178,12 +314,15 @@
         id: [w1, w2].sort().join('|'),
         parts: [p1, p2],
         words: [displayWord(p1), displayWord(p2)],
-        queries: [info.c.toLowerCase(), info.c2.toLowerCase()],
-        fallbackQueries: [info.a.toLowerCase(), info.a2.toLowerCase()],
+        // Images: always try the complete compound word first; if that
+        // yields nothing, fall back to the second word component.
+        queries: [w1.toLowerCase(), w2.toLowerCase()],
+        fallbackQueries: [info.c.toLowerCase(), info.c2.toLowerCase()],
         source: 'generated',
         generator: extra.generator
       };
       if (extra.anchor) pair.anchor = extra.anchor;
+      if (info.homophone) pair.homophone = true;
       return pair;
     }
 
@@ -199,6 +338,8 @@
           if (!part || part.length > 13) return false;
         }
       }
+      // Three identical letters in a row never look like a real word.
+      if (/(.)\1\1/.test(w1) || /(.)\1\1/.test(w2)) return false;
       for (let i = 0; i < BLOCKED.length; i++) {
         if (w1.indexOf(BLOCKED[i]) !== -1 || w2.indexOf(BLOCKED[i]) !== -1) return false;
       }
@@ -217,17 +358,19 @@
       const arr = tiers[tier] || tiers[0];
       if (!arr || !arr.length) return null;
       // Sorted best-first: bias toward the front of the tier.
-      const idx = Math.min(arr.length - 1, Math.floor(Math.pow(Math.random(), 1.9) * arr.length));
+      const idx = Math.min(arr.length - 1, Math.floor(Math.pow(Math.random(), 1.6) * arr.length));
       return arr[idx];
     }
 
     // ---------------------------------------------------------------- wild
-    // Pick two rhyme groups that share at least two onsets and combine them:
+    // Pick two phonetic rhyme groups that share at least two onsets and
+    // combine them:
     //   W1 = o1+r1 + o2+r2,   W2 = o2+r1 + o1+r2
-    // so all four parts are real high-quality words.
+    // All four parts are real high-quality words; homophonic spellings are
+    // selected automatically through the sound index.
     function pickWildPair() {
       if (wildGroups.length < 2) return null;
-      for (let tries = 0; tries < 80; tries++) {
+      for (let tries = 0; tries < 120; tries++) {
         const g1 = wildGroups[Math.floor(Math.random() * wildGroups.length)];
         const g2 = wildGroups[Math.floor(Math.random() * wildGroups.length)];
         if (g1 === g2) continue;
@@ -241,21 +384,23 @@
         if (i2 >= i1) i2++;
         const o1 = common[i1];
         const o2 = common[i2];
-        const A = g1.hi.get(o1);
-        const A2 = g1.hi.get(o2);
-        const C = g2.hi.get(o2);
-        const C2 = g2.hi.get(o1);
+        const pickOne = function (list) { return list[Math.floor(Math.random() * list.length)]; };
+        const A = pickOne(g1.hi.get(o1));
+        const A2 = pickOne(g1.hi.get(o2));
+        const C = pickOne(g2.hi.get(o2));
+        const C2 = pickOne(g2.hi.get(o1));
         if (!A || !A2 || !C || !C2) continue;
         const flip = Math.random() < 0.5;
         const info = {
-          a: flip ? C : A,
-          c: flip ? A : C,
-          a2: flip ? C2 : A2,
-          c2: flip ? A2 : C2,
+          a: flip ? C.word : A.word,
+          c: flip ? A.word : C.word,
+          a2: flip ? C2.word : A2.word,
+          c2: flip ? A2.word : C2.word,
           o1: flip ? o2 : o1,
           o2: flip ? o1 : o2,
-          level1: 2,
-          level2: 2
+          rank1: RANK_COMMON,
+          rank2: RANK_COMMON,
+          homophone: A.rem !== A2.rem || C.rem !== C2.rem
         };
         const pair = buildPair(info, { generator: 'wild' });
         if (reasonablePair(pair)) return { pair: pair, quality: 0 };
@@ -278,33 +423,24 @@
     function next(options) {
       options = options || {};
       const wild = options.wild === true || options.mode === MODE.WILD;
-      const maxAttempts = wild ? 300 : 400;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      for (let attempt = 0; attempt < 600; attempt++) {
         const cand = makeCandidate(wild);
         if (!cand || cand.quality > MAX_QUALITY) continue;
         if (recentSet.has(pairKey(cand.pair))) continue;
-        if (cand.quality === 0 || Math.random() < ACCEPT[cand.quality]) {
-          remember(cand.pair);
-          return cand.pair;
-        }
-      }
-      // Last resort: accept any valid pair of the allowed quality classes.
-      for (let i = 0; i < 4000; i++) {
-        const cand = makeCandidate(wild);
-        if (cand && cand.quality <= MAX_QUALITY) {
-          remember(cand.pair);
-          return cand.pair;
-        }
+        remember(cand.pair);
+        return cand.pair;
       }
       return null;
     }
 
     function pairForAnchor(A, C) {
-      const info = swapParts(A, C);
+      const a = String(A).toLowerCase();
+      const c = String(C).toLowerCase();
+      const info = swapParts(a, c);
       if (!info) return null;
       const quality = qualityOf(info);
       if (quality > MAX_QUALITY) return null;
-      const pair = buildPair(info, { generator: 'anchor', anchor: A + C });
+      const pair = buildPair(info, { generator: 'anchor', anchor: a + c });
       if (!reasonablePair(pair)) return null;
       return { pair: pair, quality: quality };
     }
@@ -312,6 +448,7 @@
     function searchGenerated(query, limit) {
       const q = String(query || '').trim().toLowerCase();
       if (q.length < 2) return [];
+      const qPhone = phoneticKey(q);
       const max = limit || 12;
       const good = [];
       const okay = [];
@@ -330,17 +467,28 @@
               const sa = splitOnset(A);
               const sc = splitOnset(C);
               if (sa[0] === sc[0]) continue;
-              if ((sc[0] + sa[1] + sa[0] + sc[1]).indexOf(q) === -1) continue;
+              const naive = sc[0] + sa[1] + sa[0] + sc[1];
+              const hit = naive.indexOf(q) !== -1 ||
+                (qPhone.length >= 2 && phoneticKey(naive).indexOf(qPhone) !== -1);
+              if (!hit) continue;
             }
             considered++;
             const info = swapParts(A, C);
             if (!info) continue;
             const qlt = qualityOf(info);
             if (qlt > MAX_QUALITY) continue;
+            if (swapped) {
+              // The phonetic pre-filter above is intentionally broad; make
+              // sure the generated pair really contains the searched sound.
+              const actual = info.a2 + info.c2;
+              const hit = actual.indexOf(q) !== -1 ||
+                (qPhone.length >= 2 && phoneticKey(actual).indexOf(qPhone) !== -1);
+              if (!hit) continue;
+            }
             const pair = buildPair(info, { generator: 'anchor', anchor: A + C });
             if (!reasonablePair(pair) || seen.has(pair.id)) continue;
             seen.add(pair.id);
-            (qlt === 0 ? good : okay).push(pair);
+            (qlt <= 1 ? good : okay).push(pair);
           }
         }
       };
@@ -353,11 +501,13 @@
 
     function stats() {
       return {
-        groupCount: groupCount,
+        groupCount: groupKeys.length,
         memberCount: memberCount,
         anchorCount: anchorCount,
         wildGroupCount: wildGroups.length,
+        commonWords: commonWordCount,
         dictionaryWords: (dict.meta && dict.meta.dictionaryWords) || 0,
+        coreWords: (dict.meta && dict.meta.coreWords) || 0,
         sourceCounts: (dict.meta && dict.meta.sourceCounts) || null
       };
     }
@@ -374,9 +524,13 @@
   return {
     createGenerator: createGenerator,
     splitOnset: splitOnset,
+    phoneticKey: phoneticKey,
+    isSwapPair: isSwapPair,
+    swapNotes: swapNotes,
     displayWord: displayWord,
     pairKey: pairKey,
     capitalize: capitalize,
+    BLOCKED: BLOCKED,
     MODE: MODE
   };
 });

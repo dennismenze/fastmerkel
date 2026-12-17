@@ -1,0 +1,2 @@
+# Only needed to rebuild web/assets/dictionary.js (python tools/build_dictionary.py)
+wordfreq>=3.1

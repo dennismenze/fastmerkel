@@ -6,8 +6,8 @@
   <title>Fastmerkel – Gemischtes Doppel</title>
   <meta name="description" content="Fastmerkel – dynamischer Generator für Gemischte Doppel und Schüttelreime mit großer Wortliste und Live-Bildsuche.">
   <meta name="theme-color" content="#eee8db">
-  <link rel="icon" href="favicon.svg?v=20261217-4" type="image/svg+xml">
-  <link rel="stylesheet" href="assets/styles.css?v=20261217-4">
+  <link rel="icon" href="favicon.svg?v=20261217-5" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css?v=20261217-5">
 </head>
 <body>
   <div class="app">
@@ -26,6 +26,7 @@
       <nav class="tabs" role="tablist" aria-label="Ansichten">
         <button class="tab is-active" type="button" role="tab" data-tab="zufall" aria-selected="true">Zufall</button>
         <button class="tab" type="button" role="tab" data-tab="klassiker" aria-selected="false">Klassiker</button>
+        <button class="tab" type="button" role="tab" data-tab="community" aria-selected="false">Community</button>
         <button class="tab" type="button" role="tab" data-tab="favoriten" aria-selected="false">Favoriten <span class="tab-count" id="favCount" hidden></span></button>
       </nav>
 
@@ -41,6 +42,7 @@
 
     <main class="main">
       <section id="pairView" class="pair-view">
+        <div class="mode-bar" id="modeBar" hidden></div>
         <div class="pair-meta" id="pairMeta" aria-live="polite"></div>
 
         <div class="stage" id="stage">
@@ -138,6 +140,35 @@
         <div id="searchHead" class="search-head"></div>
         <div id="searchResults" class="search-results"></div>
       </section>
+
+      <section id="communityView" class="community-view" hidden>
+        <div class="community-head">
+          <div>
+            <h2>Community</h2>
+            <p class="community-sub">Paare, die andere gemerkt haben – die beliebtesten zuerst. Mit dem Herz merkst du sie dir ebenfalls.</p>
+          </div>
+          <div class="community-tools">
+            <div class="segmented" role="group" aria-label="Sortierung">
+              <button type="button" data-community-sort="likes" aria-pressed="true">Beliebteste</button>
+              <button type="button" data-community-sort="new" aria-pressed="false">Neueste</button>
+            </div>
+            <button class="btn-ghost" type="button" data-community-refresh>Aktualisieren</button>
+          </div>
+        </div>
+        <div id="communityStatus" class="community-status" role="status" aria-live="polite"></div>
+        <div id="communityList" class="community-list"></div>
+        <div id="communityPush" class="community-push" hidden>
+          <button class="btn-ghost" type="button" data-community-push></button>
+        </div>
+        <div class="community-foot">
+          <label class="switch" title="Neue Favoriten zählen anonym als Stimme in der Community-Liste">
+            <input type="checkbox" data-community-share checked>
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+            <span class="switch-label">Beim Merken anonym mit der Community teilen</span>
+          </label>
+          <p>Die Liste liegt in einem öffentlichen JSON-Speicher (api.restful-api.dev). Gespeichert werden nur das Wortpaar und eine zufällige Browser-Kennung – kein Name, kein Konto. Der Speicherdienst sieht beim Zugriff deine IP-Adresse; jeder kann die Liste lesen.</p>
+        </div>
+      </section>
     </main>
 
     <footer class="footer">
@@ -159,10 +190,12 @@
     </div>
   </div>
 
-  <script src="assets/dictionary.js?v=20261217-4"></script>
-  <script src="assets/data.js?v=20261217-4"></script>
-  <script src="assets/images.js?v=20261217-4"></script>
-  <script src="assets/generator.js?v=20261217-4"></script>
-  <script src="assets/app.js?v=20261217-4"></script>
+  <script src="assets/dictionary.js?v=20261217-5"></script>
+  <script src="assets/data.js?v=20261217-5"></script>
+  <script src="assets/images.js?v=20261217-5"></script>
+  <script src="assets/generator.js?v=20261217-5"></script>
+  <script src="assets/imagesearch.js?v=20261217-5"></script>
+  <script src="assets/community.js?v=20261217-5"></script>
+  <script src="assets/app.js?v=20261217-5"></script>
 </body>
 </html>

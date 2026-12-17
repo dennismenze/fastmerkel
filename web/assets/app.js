@@ -9,7 +9,8 @@
   const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
   const cap = (word) => (word ? word[0].toUpperCase() + word.slice(1) : word);
   const fmt = (n) => Number(n || 0).toLocaleString('de-DE');
-  const { splitOnset, displayWord } = window.FastmerkelGenerator;
+  const { splitOnset, displayWord, swapNotes, isSwapPair, BLOCKED } = window.FastmerkelGenerator;
+  const TABS = ['zufall', 'klassiker', 'community', 'favoriten'];
 
   const store = {
     get(key, fallback) {
@@ -28,8 +29,10 @@
   const KEYS = {
     fav: 'fm_favorites_v2',
     reports: 'fm_reports_v1',
-    img: 'fm_imgcache_v1',
-    settings: 'fm_settings_v1'
+    img: 'fm_imgcache_v2',
+    settings: 'fm_settings_v1',
+    community: 'fm_community_v1',
+    communityLiked: 'fm_community_liked_v1'
   };
 
   // ------------------------------------------------------------- data
@@ -50,18 +53,21 @@
     opts = opts || {};
     const p1 = [String(parts[0][0]).toLowerCase(), String(parts[0][1]).toLowerCase()];
     const p2 = [String(parts[1][0]).toLowerCase(), String(parts[1][1]).toLowerCase()];
-    const queries = (Array.isArray(opts.queries) && opts.queries.length === 2)
+    const source = opts.source || 'generated';
+    // Curated classics may carry hand-picked image queries. For everything else
+    // (generated, legacy list, community) the complete compound word is always
+    // searched first; only if that has no image do we fall back to the second
+    // word component.
+    const queries = (source === 'classic' && Array.isArray(opts.queries) && opts.queries.length === 2)
       ? opts.queries.map((q) => String(q).toLowerCase())
-      : [p1[1], p2[1]];
-    const fallbackQueries = (Array.isArray(opts.fallbackQueries) && opts.fallbackQueries.length === 2)
-      ? opts.fallbackQueries.map((q) => String(q).toLowerCase())
-      : [p1[0], p2[0]];
+      : [p1[0] + p1[1], p2[0] + p2[1]];
+    const fallbackQueries = [p1[1], p2[1]];
     const pair = {
       parts: [p1, p2],
       words: [displayWord(p1), displayWord(p2)],
       queries,
       fallbackQueries,
-      source: opts.source || 'generated'
+      source
     };
     if (opts.generator) pair.generator = opts.generator;
     if (opts.swapMode) pair.swapMode = opts.swapMode;
@@ -74,7 +80,6 @@
     if (!genPair) return null;
     return makePair(genPair.parts, {
       queries: genPair.queries,
-      fallbackQueries: genPair.fallbackQueries,
       source: genPair.source || 'generated',
       generator: genPair.generator,
       swapMode: genPair.swapMode,
@@ -95,8 +100,7 @@
     const cq = curatedQueries[i] || {};
     classics.push(makePair([[p[0], p[1]], [p[2], p[3]]], {
       source: 'classic',
-      queries: [cq.q1 || p[1], cq.q2 || p[3]],
-      fallbackQueries: [p[0], p[2]]
+      queries: [cq.q1 || p[1], cq.q2 || p[3]]
     }));
   }
   const legacyLines = rawLines.slice(Math.min(curatedCount, rawLines.length));
@@ -130,6 +134,10 @@
     favIndex: 0,
     favorites: loadFavorites(),
     wild: settings.wild === true,
+    share: settings.share !== false,
+    shareNoticeSeen: settings.shareNoticeSeen === true,
+    communitySort: 'likes',
+    communityBusy: false,
     searchOpen: false,
     query: '',
     searchResults: [],
@@ -142,7 +150,6 @@
     store.set(KEYS.fav, state.favorites.map((f) => ({
       parts: f.parts,
       queries: f.queries,
-      fallbackQueries: f.fallbackQueries,
       source: f.source,
       generator: f.generator,
       swapMode: f.swapMode,
@@ -152,26 +159,41 @@
   }
 
   function saveSettings() {
-    store.set(KEYS.settings, { wild: state.wild });
+    store.set(KEYS.settings, { wild: state.wild, share: state.share, shareNoticeSeen: state.shareNoticeSeen });
+  }
+
+  // --------------------------------------------------------- community
+  // One shared JSON document holds the pairs people have saved (see community.js).
+  const COMMUNITY_OBJECT = 'ff808181a2289a8e01a28515013c2037';
+  const COMMUNITY = window.FastmerkelCommunity.createCommunity({
+    transport: window.FastmerkelCommunity.restfulTransport({
+      id: store.get('fm_community_id', '') || COMMUNITY_OBJECT,
+      name: 'fastmerkel-community-v1'
+    }),
+    storage: store,
+    isValid: isSwapPair,
+    blocked: BLOCKED
+  });
+  let communityNoticeShown = false;
+
+  function communityVote(pairs, delta) {
+    const list = (Array.isArray(pairs) ? pairs : [pairs]).filter((p) => isSwapPair(p.parts));
+    if (!list.length) return Promise.resolve(null);
+    const request = COMMUNITY.voteMany(list.map((p) => p.parts), delta);
+    if (state.tab === 'community') renderCommunity();
+    return request.then((status) => {
+      if (!status.ok && status.pending && !communityNoticeShown) {
+        communityNoticeShown = true;
+        toast('Community gerade nicht erreichbar – deine Stimme wird später gesendet.');
+      }
+      if (state.tab === 'community') renderCommunity();
+      return status;
+    });
   }
 
   // ----------------------------------------------------- image service
   function normalizeTerm(term) {
     return String(term || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  }
-
-  function fetchWithTimeout(url, ms) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), ms);
-    return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
-  }
-
-  function acceptableThumb(width, height) {
-    const w = Number(width) || 0;
-    const h = Number(height) || 0;
-    if (!w || !h) return true;
-    const ratio = w / h;
-    return w >= 160 && h >= 120 && ratio <= 2.8 && ratio >= 0.36;
   }
 
   function sanitizeEntry(entry) {
@@ -189,126 +211,12 @@
     return out;
   }
 
-  function decodeHtmlText(value) {
-    return String(value || '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&quot;/g, '"')
-      .replace(/&#0?39;|&apos;/g, "'")
-      .replace(/&nbsp;/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
+  const searcher = window.FastmerkelImageSearch.create({
+    onError: (step, term, err) => console.warn('[Fastmerkel] Bildsuche (' + step + ') für „' + term + '“:', err && err.message ? err.message : err)
+  });
 
-  const DIRECT_WIKI = 'https://de.wikipedia.org/w/api.php';
-  const DIRECT_COMMONS = 'https://commons.wikimedia.org/w/api.php';
-
-  function directUrl(base, params) {
-    const usp = new URLSearchParams(Object.assign({ format: 'json', formatversion: '2', origin: '*' }, params));
-    return base + '?' + usp.toString();
-  }
-
-  async function directApi(base, params) {
-    const res = await fetchWithTimeout(directUrl(base, params), 12000);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return res.json();
-  }
-
-  async function directLookup(term) {
-    try {
-      // 1. exact article title
-      let data = await directApi(DIRECT_WIKI, {
-        action: 'query', redirects: '1', prop: 'pageimages|pageprops',
-        piprop: 'thumbnail', pithumbsize: '720', titles: term
-      });
-      let pages = (data.query && data.query.pages) || [];
-      let page = pages[0];
-      if (page && !('missing' in page) && !(page.pageprops && page.pageprops.disambiguation)) {
-        const thumb = page.thumbnail || {};
-        if (thumb.source && acceptableThumb(thumb.width, thumb.height)) {
-          const title = page.title || term;
-          return {
-            u: thumb.source, p: title,
-            a: 'https://de.wikipedia.org/wiki/' + encodeURIComponent(String(title).replace(/ /g, '_')),
-            src: 'wiki'
-          };
-        }
-      }
-      // 2. article search (only if the title is related to the term)
-      data = await directApi(DIRECT_WIKI, {
-        action: 'query', generator: 'search', gsrsearch: term, gsrlimit: '6', gsrnamespace: '0',
-        prop: 'pageimages|pageprops', piprop: 'thumbnail', pithumbsize: '720'
-      });
-      pages = (data.query && data.query.pages) || [];
-      pages.sort((a, b) => (a.index || 99) - (b.index || 99));
-      for (let i = 0; i < pages.length; i++) {
-        const pg = pages[i];
-        if (pg.pageprops && pg.pageprops.disambiguation) continue;
-        const title = String(pg.title || '');
-        const tl = title.toLowerCase();
-        if (tl.indexOf(term) === -1 && term.indexOf(tl) === -1) continue;
-        const thumb = pg.thumbnail || {};
-        if (thumb.source && acceptableThumb(thumb.width, thumb.height)) {
-          return {
-            u: thumb.source, p: title,
-            a: 'https://de.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')),
-            src: 'wiki'
-          };
-        }
-      }
-      // 3. Wikimedia Commons file search
-      data = await directApi(DIRECT_COMMONS, {
-        action: 'query', generator: 'search', gsrsearch: term + ' filetype:bitmap',
-        gsrnamespace: '6', gsrlimit: '5', prop: 'imageinfo',
-        iiprop: 'url|extmetadata', iiurlwidth: '720'
-      });
-      pages = (data.query && data.query.pages) || [];
-      pages.sort((a, b) => (a.index || 99) - (b.index || 99));
-      for (let i = 0; i < pages.length; i++) {
-        const pg = pages[i];
-        const info = (pg.imageinfo && pg.imageinfo[0]) || {};
-        const url = info.thumburl || info.url || '';
-        if (!url) continue;
-        if (/\.(svg|pdf|djvu|tiff?|webm|ogv)$/i.test(url.split('?')[0])) continue;
-        const meta = info.extmetadata || {};
-        const artist = decodeHtmlText(meta.Artist && meta.Artist.value).slice(0, 120);
-        const lic = decodeHtmlText(meta.LicenseShortName && meta.LicenseShortName.value);
-        let by = [artist, lic].filter(Boolean).join(' · ');
-        by = by ? by + ' · Wikimedia Commons' : 'Wikimedia Commons';
-        const fileTitle = String(pg.title || '').replace(/^File:/, '');
-        return {
-          u: url, p: fileTitle,
-          a: info.descriptionurl || ('https://commons.wikimedia.org/wiki/' + encodeURIComponent(String(pg.title || '').replace(/ /g, '_'))),
-          by, src: 'commons'
-        };
-      }
-      // 4. Openverse (CC-licensed images, best effort)
-      const ov = await fetchWithTimeout('https://api.openverse.org/v1/images/?q=' + encodeURIComponent(term) + '&page_size=6', 12000);
-      if (ov.ok) {
-        const ovData = await ov.json();
-        const ovItems = Array.isArray(ovData.results) ? ovData.results : [];
-        for (let i = 0; i < ovItems.length; i++) {
-          const it = ovItems[i] || {};
-          const img = it.thumbnail || it.url || '';
-          if (!/^https?:\/\//i.test(img)) continue;
-          if (/\.(svg|pdf|djvu|tiff?|webm|ogv)$/i.test(img.split('?')[0])) continue;
-          if (!acceptableThumb(it.width, it.height)) continue;
-          const licLabel = [it.license, it.license_version].filter(Boolean).join(' ').toUpperCase();
-          const byParts = [it.creator ? String(it.creator).slice(0, 80) : '', licLabel, it.source || '', 'Openverse'].filter(Boolean);
-          return {
-            u: img,
-            p: String(it.title || term).replace(/^File:\s*/i, '').slice(0, 110),
-            a: it.foreign_landing_url || it.detail_url || 'https://openverse.org/',
-            by: byParts.join(' · '),
-            src: 'openverse'
-          };
-        }
-      }
-    } catch (err) {
-      console.warn('[Fastmerkel] Direkte Bildsuche fehlgeschlagen:', term, err);
-    }
-    return null;
-  }
+  // Results of the first versions (v1) could contain wrong pictures.
+  try { localStorage.removeItem('fm_imgcache_v1'); } catch (err) { /* ignore */ }
 
   const diskImg = (function () {
     const raw = store.get(KEYS.img, {});
@@ -332,14 +240,12 @@
   function localFresh(item) {
     if (!item) return false;
     const age = Date.now() - (item.t || 0);
-    return item.e ? age < 30 * 864e5 : age < 7 * 864e5;
+    return item.e ? age < 30 * 864e5 : age < 3 * 864e5;
   }
 
   const ImageService = {
     memory: new Map(),
     pending: new Map(),
-    useServer: (location.protocol === 'http:' || location.protocol === 'https:') &&
-      ['localhost', '127.0.0.1', '::1', '[::1]'].indexOf(location.hostname) !== -1,
 
     peek(term) {
       term = normalizeTerm(term);
@@ -361,7 +267,7 @@
       const known = this.peek(term);
       if (known !== undefined) return Promise.resolve(known);
       if (this.pending.has(term)) return this.pending.get(term);
-      const promise = this._live(term).then((raw) => {
+      const promise = this._resolve(term).then((raw) => {
         this.pending.delete(term);
         if (raw && raw.transient) return null;
         const entry = raw && raw.u ? sanitizeEntry(raw) : null;
@@ -379,27 +285,14 @@
       return promise;
     },
 
-    async _live(term) {
-      if (this.useServer) {
-        try {
-          const res = await fetchWithTimeout('/api/image?q=' + encodeURIComponent(term), 20000);
-          if (res.status === 503 || res.status === 429 || res.status >= 500) return { transient: true };
-          if (res.ok) {
-            const data = await res.json();
-            if (data && data.u) return data;
-            return data && data.transient ? { none: true, transient: true } : { none: true };
-          }
-          if (res.status === 404 || res.status === 405 || res.status === 501) {
-            this.useServer = false;
-          } else {
-            return { none: true };
-          }
-        } catch (err) {
-          this.useServer = false;
-        }
+    // A temporary failure (rate limit, offline) gets one more try shortly after.
+    async _resolve(term) {
+      let raw = await searcher.lookup(term);
+      if (raw && raw.transient) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        raw = await searcher.lookup(term);
       }
-      const direct = await directLookup(term);
-      return direct || { none: true };
+      return raw;
     }
   };
 
@@ -538,6 +431,8 @@
     } else if (context.kind === 'favorite') {
       html = '<span class="meta-kicker">Favorit</span><span>' + (state.favIndex + 1) + ' von ' + state.favorites.length + '</span>' +
         (pair.source === 'classic' ? '<span>· Klassiker</span>' : '');
+    } else if (pair.source === 'community') {
+      html = '<span class="meta-kicker">Community</span><span>aus der geteilten Merk-Liste</span>';
     } else if (pair.source === 'legacy') {
       html = '<span class="meta-kicker">Zufall</span><span>Paar aus der alten Fastmerkel-Liste</span>';
     } else if (pair.generator === 'wild') {
@@ -546,6 +441,11 @@
       html = '<span class="meta-kicker">Zufall</span><span>Fastmerkel aus <b>' + esc(cap(pair.anchor)) + '</b> · ' + swapHtml + '</span>';
     } else {
       html = '<span class="meta-kicker">Zufall</span><span>dynamisch generiert · ' + swapHtml + '</span>';
+    }
+    const notes = swapNotes(pair.parts) || [];
+    if (notes.length) {
+      html += '<span class="meta-sound" title="Gleicher Klang, andere Schreibweise: Bei Fastmerkel zählt, wie es klingt.">lautgleich: ' +
+        notes.map((n) => '„' + esc(cap(n[0])) + '“ → „' + esc(cap(n[1])) + '“').join(', ') + '</span>';
     }
     el.innerHTML = html;
   }
@@ -725,6 +625,21 @@
     el.hidden = count === 0;
   }
 
+  function renderModeBar() {
+    const bar = $('#modeBar');
+    if (!bar) return;
+    const show = state.tab === 'zufall' && !state.searchOpen;
+    bar.hidden = !show;
+    if (!show) {
+      bar.innerHTML = '';
+      return;
+    }
+    bar.innerHTML = '<span class="mode-label">Modus</span>' +
+      '<label class="switch" title="Zwei Wörter frei kombinieren und die Anfangslaute tauschen"><input type="checkbox" data-action="wild"' + (state.wild ? ' checked' : '') + '>' +
+      '<span class="switch-track"><span class="switch-thumb"></span></span><span class="switch-label">Wilder Mix</span></label>' +
+      '<span class="mode-desc">' + (state.wild ? 'zwei Wörter frei kombiniert' : 'echtes Kompositum aus dem Wörterbuch') + '</span>';
+  }
+
   function renderControls() {
     const el = $('#controls');
     if (!el) return;
@@ -739,8 +654,6 @@
     if (tab === 'zufall') {
       html = '<button class="btn-primary" type="button" data-action="new" title="Neues Paar (Leertaste)">' +
         ICON.shuffle + '<span>Neues Paar</span><kbd>Leertaste</kbd></button>' +
-        '<label class="switch" title="Zwei Wörter frei kombinieren und die Anfangslaute tauschen"><input type="checkbox" data-action="wild"' + (state.wild ? ' checked' : '') + '>' +
-        '<span class="switch-track"><span class="switch-thumb"></span></span><span class="switch-label">Wilder Mix</span></label>' +
         likeBtn + reportBtn;
     } else if (tab === 'klassiker') {
       html = '<div class="nav-group">' +
@@ -756,6 +669,7 @@
         likeBtn + reportBtn;
     }
     el.innerHTML = html;
+    renderModeBar();
   }
 
   function newPair() {
@@ -779,20 +693,54 @@
   }
 
   function primaryAction() {
-    if (state.searchOpen) return;
+    if (state.searchOpen || state.tab === 'community') return;
     if (state.tab === 'zufall') newPair();
     else if (state.tab === 'klassiker') stepCurrent(1);
     else if (state.tab === 'favoriten' && state.favorites.length) stepCurrent(1);
   }
 
-  function toggleFavoriteCurrent() {
-    const pair = state.renderedPair;
-    if (!pair) return;
+  // Adds or removes a favorite. Saving it also counts as a vote in the
+  // community list (if sharing is on, or the user clicked a community heart).
+  function toggleFavoritePair(pair, opts) {
+    opts = opts || {};
     const idx = state.favorites.findIndex((f) => f.id === pair.id);
     if (idx >= 0) {
       state.favorites.splice(idx, 1);
       persistFavorites();
       updateFavCount();
+      if (COMMUNITY.hasVoted(pair.parts)) communityVote(pair, -1);
+      return false;
+    }
+    const fav = makePair(pair.parts, {
+      queries: pair.queries,
+      source: pair.source,
+      generator: pair.generator,
+      swapMode: pair.swapMode,
+      anchor: pair.anchor
+    });
+    fav.savedAt = Date.now();
+    state.favorites.unshift(fav);
+    persistFavorites();
+    updateFavCount();
+    if ((state.share || opts.explicit) && isSwapPair(pair.parts)) communityVote(pair, 1);
+    return true;
+  }
+
+  function savedMessage(pair) {
+    if (!state.share || !isSwapPair(pair.parts)) return 'Als Favorit gemerkt ♥';
+    if (!state.shareNoticeSeen) {
+      state.shareNoticeSeen = true;
+      saveSettings();
+      return 'Gemerkt ♥ – anonym mit der Community geteilt (abschaltbar im Tab „Community“).';
+    }
+    return 'Gemerkt ♥ – zählt auch in der Community.';
+  }
+
+  function toggleFavoriteCurrent() {
+    const pair = state.renderedPair;
+    if (!pair || state.tab === 'community') return;
+    const added = toggleFavoritePair(pair);
+    if (!added) {
       if (state.tab === 'favoriten') {
         if (state.favorites.length) {
           state.favIndex = Math.min(state.favIndex, state.favorites.length - 1);
@@ -804,20 +752,8 @@
       toast('Aus Favoriten entfernt.');
       return;
     }
-    const fav = makePair(pair.parts, {
-      queries: pair.queries,
-      fallbackQueries: pair.fallbackQueries,
-      source: pair.source,
-      generator: pair.generator,
-      swapMode: pair.swapMode,
-      anchor: pair.anchor
-    });
-    fav.savedAt = Date.now();
-    state.favorites.unshift(fav);
-    persistFavorites();
-    updateFavCount();
     renderControls();
-    toast('Als Favorit gemerkt ♥');
+    toast(savedMessage(pair));
   }
 
   // -------------------------------------------------------------- views
@@ -825,6 +761,9 @@
     $('#pairView').hidden = name !== 'pair';
     $('#emptyView').hidden = name !== 'empty';
     $('#searchView').hidden = name !== 'search';
+    $('#communityView').hidden = name !== 'community';
+    // Lists start at the top; the card view stays vertically centered.
+    $('.main').classList.toggle('is-top', name === 'community' || name === 'search');
   }
 
   function updateTabs() {
@@ -853,6 +792,10 @@
     } else if (state.tab === 'klassiker') {
       showView('pair');
       renderPair(classics[state.classicIndex], { kind: 'classic' });
+    } else if (state.tab === 'community') {
+      showView('community');
+      renderCommunity();
+      refreshCommunity(false);
     } else {
       if (!state.favorites.length) {
         showView('empty');
@@ -874,7 +817,7 @@
   }
 
   function setTab(tab) {
-    if (!['zufall', 'klassiker', 'favoriten'].includes(tab)) tab = 'zufall';
+    if (!TABS.includes(tab)) tab = 'zufall';
     state.tab = tab;
     updateHash(tab);
     if (state.searchOpen || state.query) clearSearchState();
@@ -986,7 +929,6 @@
     } else {
       state.pair = makePair(res.pair.parts, {
         queries: res.pair.queries,
-        fallbackQueries: res.pair.fallbackQueries,
         source: res.pair.source,
         generator: res.pair.generator,
         swapMode: res.pair.swapMode,
@@ -1032,6 +974,159 @@
     });
   }
 
+  // ------------------------------------------------------ community view
+  function relTime(ts) {
+    if (!ts) return '';
+    const diff = Date.now() - ts;
+    if (diff < 60000) return 'gerade eben';
+    const min = Math.round(diff / 60000);
+    if (min < 60) return 'vor ' + min + ' Min.';
+    const hours = Math.round(min / 60);
+    if (hours < 24) return 'vor ' + hours + ' Std.';
+    const days = Math.round(hours / 24);
+    if (days < 14) return 'vor ' + days + (days === 1 ? ' Tag' : ' Tagen');
+    return 'am ' + new Date(ts).toLocaleDateString('de-DE');
+  }
+
+  function communityErrorText(err) {
+    const code = err && err.status;
+    if (code === 429) return 'Das Tageslimit des kostenlosen Speichers ist erreicht – später klappt es wieder.';
+    if (code === 404) return 'Der Community-Speicher wurde nicht gefunden.';
+    return 'Der Community-Speicher ist gerade nicht erreichbar.';
+  }
+
+  function unsharedFavorites() {
+    return state.favorites.filter((f) => isSwapPair(f.parts) && !COMMUNITY.hasVoted(f.parts));
+  }
+
+  function renderCommunity() {
+    const view = $('#communityView');
+    if (!view || view.hidden) return;
+    const items = COMMUNITY.list(state.communitySort);
+    const st = COMMUNITY.status();
+    const favIds = new Set(state.favorites.map((f) => f.id));
+
+    $$('[data-community-sort]', view).forEach((btn) => {
+      const on = btn.dataset.communitySort === state.communitySort;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const refreshBtn = $('[data-community-refresh]', view);
+    if (refreshBtn) refreshBtn.disabled = state.communityBusy;
+
+    let msg = '';
+    let failed = false;
+    if (state.communityBusy) {
+      msg = 'Community-Liste wird geladen …';
+    } else if (!st.ok) {
+      msg = communityErrorText(st.error) + (st.loaded ? ' Angezeigt wird die zuletzt geladene Liste.' : '');
+      failed = true;
+    } else if (st.loaded) {
+      msg = (items.length === 1 ? '1 Paar' : items.length + ' Paare') + ' · Stand ' + relTime(st.updatedAt);
+    }
+    if (st.pending) {
+      msg += (msg ? ' · ' : '') + st.pending + (st.pending === 1 ? ' Stimme wartet' : ' Stimmen warten') + ' auf Übertragung';
+    }
+    const statusEl = $('#communityStatus');
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('is-error', failed);
+
+    const listEl = $('#communityList');
+    if (!items.length) {
+      let text = 'Noch hat niemand ein Paar gemerkt. Merke im Tab „Zufall“ ein Paar – es erscheint hier, und andere können es sich ebenfalls merken.';
+      if (state.communityBusy) text = 'Wird geladen …';
+      else if (!st.ok && !st.loaded) text = 'Die Liste konnte noch nicht geladen werden. Deine Favoriten und alles andere funktioniert trotzdem.';
+      listEl.innerHTML = '<div class="community-empty"><p>' + esc(text) + '</p>' +
+        '<button class="btn-primary" type="button" data-community-new>Paar generieren</button></div>';
+    } else {
+      let html = '';
+      items.forEach((item, index) => {
+        const pair = makePair(item.parts, { source: 'community' });
+        const fav = favIds.has(pair.id);
+        const when = state.communitySort === 'new' && item.t ? '<span class="community-when">' + esc(relTime(item.t)) + '</span>' : '';
+        html += '<div class="community-row">' +
+          '<span class="community-rank">' + (index + 1) + '</span>' +
+          '<button class="community-open" type="button" data-community-open="' + esc(item.id) + '" title="Karten ansehen">' +
+          '<span class="search-words"><span class="search-word">' + wordHtml(pair.parts[0]) + '</span>' +
+          '<span class="search-pair-arrow">↔</span>' +
+          '<span class="search-word">' + wordHtml(pair.parts[1]) + '</span></span></button>' + when +
+          '<button class="like-chip' + (fav ? ' is-liked' : '') + '" type="button" data-community-like="' + esc(item.id) + '" aria-pressed="' + (fav ? 'true' : 'false') + '" ' +
+          'title="' + (fav ? 'Aus meinen Favoriten entfernen' : 'Merken – zu meinen Favoriten') + '" aria-label="' + (fav ? 'Nicht mehr merken' : 'Merken') + ', ' + item.likes + (item.likes === 1 ? ' Merker' : ' Merker') + '">' +
+          ICON.heart(fav) + '<b>' + item.likes + '</b></button></div>';
+      });
+      listEl.innerHTML = html;
+    }
+
+    const share = $('[data-community-share]', view);
+    if (share) share.checked = state.share;
+    const unshared = unsharedFavorites();
+    const pushEl = $('#communityPush');
+    pushEl.hidden = !unshared.length || !state.share;
+    if (!pushEl.hidden) {
+      $('button', pushEl).textContent = unshared.length === 1 ? '1 Favorit jetzt teilen' : unshared.length + ' Favoriten jetzt teilen';
+    }
+  }
+
+  async function refreshCommunity(force) {
+    if (state.communityBusy) return;
+    state.communityBusy = true;
+    renderCommunity();
+    try {
+      await COMMUNITY.refresh(force);
+    } finally {
+      state.communityBusy = false;
+      if (state.tab === 'community') renderCommunity();
+    }
+  }
+
+  function communityLike(id) {
+    const item = COMMUNITY.list().find((x) => x.id === id);
+    if (!item) return;
+    const pair = makePair(item.parts, { source: 'community' });
+    const added = toggleFavoritePair(pair, { explicit: true });
+    updateFavCount();
+    renderCommunity();
+    toast(added ? 'Gemerkt ♥' : 'Aus Favoriten entfernt.');
+  }
+
+  function openCommunityPair(id) {
+    const item = COMMUNITY.list().find((x) => x.id === id);
+    if (!item) return;
+    state.pair = makePair(item.parts, { source: 'community' });
+    setTab('zufall');
+  }
+
+  function shareAllFavorites() {
+    const list = unsharedFavorites();
+    if (!list.length) return;
+    communityVote(list, 1);
+    toast(list.length === 1 ? 'Dein Favorit wird geteilt …' : list.length + ' Favoriten werden geteilt …');
+  }
+
+  function initCommunity() {
+    const view = $('#communityView');
+    if (!view) return;
+    view.addEventListener('click', (e) => {
+      const like = e.target.closest('[data-community-like]');
+      if (like) { e.stopPropagation(); communityLike(like.dataset.communityLike); return; }
+      const sortBtn = e.target.closest('[data-community-sort]');
+      if (sortBtn) { state.communitySort = sortBtn.dataset.communitySort; renderCommunity(); return; }
+      if (e.target.closest('[data-community-refresh]')) { refreshCommunity(true); return; }
+      if (e.target.closest('[data-community-push]')) { shareAllFavorites(); return; }
+      if (e.target.closest('[data-community-new]')) { setTab('zufall'); return; }
+      const open = e.target.closest('[data-community-open]');
+      if (open) openCommunityPair(open.dataset.communityOpen);
+    });
+    view.addEventListener('change', (e) => {
+      if (e.target && e.target.matches('[data-community-share]')) {
+        state.share = !!e.target.checked;
+        saveSettings();
+        toast(state.share ? 'Beim Merken wird dein Paar anonym mit der Community geteilt.' : 'Neue Favoriten bleiben nur bei dir.');
+        renderCommunity();
+      }
+    });
+  }
+
   // -------------------------------------------------------------- modal
   function openModal(kind, html) {
     state.modalKind = kind;
@@ -1067,13 +1162,19 @@
       '<div class="example-box"><b>Mast</b> + <b>Ferkel</b> &nbsp;→&nbsp; <b>Fast</b> + <b>Merkel</b><br>' +
       '<span style="color:var(--ink-soft)">Die Anfangslaute M und F tauschen die Plätze.</span><br>' +
       'Daraus entsteht das Paar <b>Mastferkel</b> &amp; <b>Fastmerkel</b>.</div>' +
-      '<p>Fastmerkel nimmt ein echtes Kompositum aus dem Wörterbuch, teilt es in seine beiden Wortteile und vertauscht deren Anfangslaute – aus „Hausmesse“ wird so „Maushesse“. Jedes Teilwort beider Wörter ist ein echtes Wort. Mit <b>Wilder Mix</b> werden zwei beliebige Wörter frei zu einem neuen Paar kombiniert und ebenso vertauscht. Die Kartenbilder werden live bei Wikipedia, Wikimedia Commons und Openverse gesucht; Gefundenes bleibt lokal im Cache.</p>' +
+      '<h3>So entstehen die Paare</h3>' +
+      '<p>Fastmerkel nimmt ein echtes Kompositum aus dem Wörterbuch, teilt es in seine beiden Wortteile und vertauscht deren Anfangslaute. Jedes Teilwort beider Wörter ist ein echtes Wort. Mit <b>Wilder Mix</b> (Schalter oberhalb der Karten) werden stattdessen zwei beliebige Alltagswörter frei kombiniert und ebenso vertauscht.</p>' +
+      '<p><b>Es zählt der Klang, nicht die Schreibweise.</b> Aus <b>Plan</b> + <b>Wagen</b> wird deshalb <b>Wahn</b> + <b>Plagen</b> und nicht „Wan“: Das <i>a</i> in „Plan“ ist lang, also schreibt man es wie in „Wahn“. Gleich klingende Schreibweisen (Dehnungs-h, <i>aa</i>/<i>ee</i>, <i>ie</i>/<i>i</i>, <i>ei</i>/<i>ai</i>, <i>d</i>/<i>t</i> …) werden zugelassen, wenn das Ergebnis ein geläufiges deutsches Wort ist. Bei solchen Paaren steht über den Karten, was angepasst wurde.</p>' +
       '<div class="stat-grid">' +
         '<div><span class="stat-num">' + fmt(s.dictionaryWords) + '</span><span class="stat-lbl">Wortformen</span></div>' +
-        '<div><span class="stat-num">' + fmt(s.groupCount) + '</span><span class="stat-lbl">Reimgruppen</span></div>' +
+        '<div><span class="stat-num">' + fmt(s.commonWords) + '</span><span class="stat-lbl">Alltagswörter</span></div>' +
         '<div><span class="stat-num">' + fmt(s.anchorCount) + '</span><span class="stat-lbl">echte Komposita</span></div>' +
         '<div><span class="stat-num">' + fmt(legacyCount + classics.length) + '</span><span class="stat-lbl">Paare (Liste + Klassiker)</span></div>' +
       '</div>' +
+      '<h3>Bilder</h3>' +
+      '<p>Zu jedem Wort wird zuerst das ganze zusammengesetzte Wort gesucht (z. B. „Baumring“); nur wenn es dazu nichts gibt, das zweite Wortteil („Ring“). Quellen sind Wikipedia, Wikimedia Commons und Openverse; Gefundenes bleibt in deinem Browser gespeichert.</p>' +
+      '<h3>Community</h3>' +
+      '<p>Wenn du ein Paar merkst, zählt es anonym als Stimme in der Community-Liste (Tab „Community“, sortiert nach Merkern). Das lässt sich dort abschalten. Die Liste liegt in einem öffentlichen JSON-Speicher (api.restful-api.dev) – ohne Namen, nur mit einer zufälligen Browser-Kennung; der Dienst sieht dabei deine IP-Adresse.</p>' +
       '<h3>Tastatur</h3>' +
       '<ul class="key-list">' +
         '<li><span><kbd>Leertaste</kbd> / <kbd>N</kbd> neues Paar</span></li>' +
@@ -1083,10 +1184,9 @@
         '<li><span><kbd>←</kbd> <kbd>→</kbd> blättern (Klassiker/Favoriten)</span></li>' +
         '<li><span><kbd>Esc</kbd> Suche/Modal schließen</span></li>' +
       '</ul>' +
-      '<h3>Daten &amp; Bilder</h3>' +
       '<h3>Hinweis &amp; Rechte</h3>' +
-      '<p class="modal-small"><b>Fastmerkel ist ein inoffizielles Fan- und Hobbyprojekt.</b> Es steht in keiner Verbindung zum SZ Magazin, zur Süddeutschen Zeitung oder zu den Autoren des ursprünglichen WordPress-Plugins. Alle Rechte an „Gemischtes Doppel“, den übernommenen klassischen Paaren, Namen und sonstigen Inhalten liegen bei den jeweiligen Rechteinhabern. Die Nutzung erfolgt ohne Gewähr und ohne Anspruch auf Vollständigkeit.</p>' +
-      '<p class="modal-small">Wortlisten: davidak/wortliste (GPL-3.0), German-Words-Library und all-the-german-words (Wiktionary, CC BY-SA), LibreOffice de_DE_frami / igerman98 (GPL). Bilder: Wikipedia-Artikelbilder, Wikimedia-Commons- und Openverse-Suche; Autoren und Lizenzen stehen auf der Rückseite jeder Karte. Favoriten, Meldungen und der Bild-Cache liegen nur lokal in deinem Browser (beim lokalen Server zusätzlich in <code>tools/live_image_cache.json</code>). Der Quellcode dieses Projekts steht unter der MIT-Lizenz; für die genannten Daten- und Bildquellen gelten deren Lizenzen.</p>' +
+      '<p class="modal-small"><b>Fastmerkel ist ein inoffizielles Fan- und Hobbyprojekt.</b> Es steht in keiner Verbindung zum SZ Magazin oder zur Süddeutschen Zeitung. Alle Rechte an „Gemischtes Doppel“, den übernommenen klassischen Paaren, Namen und sonstigen Inhalten liegen bei den jeweiligen Rechteinhabern. Die Nutzung erfolgt ohne Gewähr und ohne Anspruch auf Vollständigkeit.</p>' +
+      '<p class="modal-small">Wortlisten: davidak/wortliste (GPL-3.0), German-Words-Library und all-the-german-words (Wiktionary, CC BY-SA), LibreOffice de_DE_frami / igerman98 (GPL); Worthäufigkeiten: wordfreq (Apache-2.0 / CC BY-SA). Bilder: Wikipedia-Artikelbilder, Wikimedia-Commons- und Openverse-Suche; Autoren und Lizenzen stehen auf der Rückseite jeder Karte. Favoriten, Meldungen und der Bild-Cache liegen nur lokal in deinem Browser. Der Quellcode dieses Projekts steht unter der MIT-Lizenz; für die genannten Daten- und Bildquellen gelten deren Lizenzen.</p>' +
       '<div class="modal-actions"><button class="btn-primary" type="button" data-modal-close>Alles klar</button></div>';
     openModal('info', html);
   }
@@ -1177,14 +1277,17 @@
       else if (action === 'prev') stepCurrent(-1);
       else if (action === 'next') stepCurrent(1);
     });
-    controls.addEventListener('change', (e) => {
-      if (e.target && e.target.matches('[data-action="wild"]')) {
-        state.wild = !!e.target.checked;
-        saveSettings();
-        toast(state.wild ? 'Wilder Mix an – zwei Wörter frei kombiniert, Anfangslaute getauscht.' : 'Wilder Mix aus – echtes Kompositum aus dem Wörterbuch.');
-        if (state.tab === 'zufall') newPair();
-      }
-    });
+    const modeBar = $('#modeBar');
+    if (modeBar) {
+      modeBar.addEventListener('change', (e) => {
+        if (e.target && e.target.matches('[data-action="wild"]')) {
+          state.wild = !!e.target.checked;
+          saveSettings();
+          toast(state.wild ? 'Wilder Mix an – zwei Wörter frei kombiniert, Anfangslaute getauscht.' : 'Wilder Mix aus – echtes Kompositum aus dem Wörterbuch.');
+          if (state.tab === 'zufall') newPair();
+        }
+      });
+    }
     const emptyBtn = $('#emptyNewBtn');
     if (emptyBtn) emptyBtn.addEventListener('click', () => newPair());
     const infoBtn = $('#btnInfo');
@@ -1227,18 +1330,19 @@
       if (typing) return;
       const interactive = t && t.closest && t.closest('button, a, [role="button"]');
       const key = e.key;
+      const onPair = state.tab !== 'community';
       if (key === ' ' || e.code === 'Space') {
-        if (interactive) return;
+        if (interactive || !onPair) return;
         e.preventDefault();
         primaryAction();
         return;
       }
       const k = String(key || '').toLowerCase();
-      if (k === 'n') { e.preventDefault(); primaryAction(); }
-      else if (k === '1') { if (!state.searchOpen) toggleFlip(0); }
-      else if (k === '2') { if (!state.searchOpen) toggleFlip(1); }
-      else if (k === 'l') { if (!state.searchOpen) { e.preventDefault(); toggleFavoriteCurrent(); } }
-      else if (k === 'm') { if (!state.searchOpen) { e.preventDefault(); openReportModal(); } }
+      if (k === 'n') { if (onPair) { e.preventDefault(); primaryAction(); } }
+      else if (k === '1') { if (!state.searchOpen && onPair) toggleFlip(0); }
+      else if (k === '2') { if (!state.searchOpen && onPair) toggleFlip(1); }
+      else if (k === 'l') { if (!state.searchOpen && onPair) { e.preventDefault(); toggleFavoriteCurrent(); } }
+      else if (k === 'm') { if (!state.searchOpen && onPair) { e.preventDefault(); openReportModal(); } }
       else if (k === 'i') { e.preventDefault(); openInfoModal(); }
       else if (k === '/') {
         e.preventDefault();
@@ -1258,7 +1362,7 @@
     });
     window.addEventListener('hashchange', () => {
       const tab = (location.hash || '').replace('#', '');
-      if (['zufall', 'klassiker', 'favoriten'].includes(tab) && tab !== state.tab) {
+      if (TABS.includes(tab) && tab !== state.tab) {
         state.tab = tab;
         clearSearchState();
         renderTabView();
@@ -1273,9 +1377,10 @@
     initSearch();
     initControls();
     initModal();
+    initCommunity();
     initKeyboard();
     const hashTab = (location.hash || '').replace('#', '');
-    if (['zufall', 'klassiker', 'favoriten'].includes(hashTab)) state.tab = hashTab;
+    if (TABS.includes(hashTab)) state.tab = hashTab;
     renderTabView();
   }
 

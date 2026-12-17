@@ -4,43 +4,77 @@
 
 Fastmerkel ist eine moderne Browser-App, die aus einem großen deutschen Wörterbuch
 dynamisch neue **Gemischte Doppel** (Fastmerkel / Schüttelreime) erzeugt – mit
-Memorykarten-Optik, 3D-Tilt, Flip-Animation und Live-Bildsuche.
+Memorykarten-Optik, 3D-Tilt, Flip-Animation, Live-Bildsuche und einer
+Community-Liste der beliebtesten Paare.
 
 > **Hinweis:** Fastmerkel ist ein inoffizielles Fan- und Hobbyprojekt. Es steht in
-> keiner Verbindung zum **SZ Magazin**, zur **Süddeutschen Zeitung** oder zu den
-> Autoren des ursprünglichen WordPress-Plugins. Alle Rechte an „Gemischtes Doppel“,
-> den übernommenen klassischen Paaren, Namen und sonstigen Inhalten liegen bei den
-> jeweiligen Rechteinhabern. Die Nutzung erfolgt ohne Gewähr.
+> keiner Verbindung zum **SZ Magazin** oder zur **Süddeutschen Zeitung**. Alle Rechte
+> an „Gemischtes Doppel“, den übernommenen klassischen Paaren, Namen und sonstigen
+> Inhalten liegen bei den jeweiligen Rechteinhabern. Die Nutzung erfolgt ohne Gewähr.
 
 ## Funktionen
 
-- **Zufall:** generiert laufend neue Paare aus echten Komposita (Anker-Modus) oder
-  optional frei kombinierten Wörtern („Wilder Mix“).
+- **Zufall:** generiert laufend neue Paare aus echten Komposita. Mit dem Schalter
+  **Wilder Mix** in der „Modus“-Leiste *über* den Karten (bewusst weit weg von
+  „Merken“) werden stattdessen zwei Alltagswörter frei kombiniert.
 - **Klassiker:** 11 kuratierte Klassiker mit passenden Bildqueries.
-- **Favoriten:** Paare im Browser merken (`localStorage`), durchblättern und verwalten.
-- **Suche:** in Klassikern, der alten Paarliste und dynamisch generierten Paaren.
+- **Community:** alle Paare, die andere gemerkt haben – sortiert nach Merkern
+  (oder nach Neuheit). Mit dem Herz merkst du sie dir ebenfalls. Siehe unten.
+- **Favoriten:** Paare im Browser merken (`localStorage`), durchblättern, verwalten.
+- **Suche:** in Klassikern, der alten Paarliste und dynamisch erzeugten Paaren –
+  auch über die Schreibweise des Klangs („wanplagen“ findet „Wahnplagen“).
 - **Melden:** Paare lokal melden (z. B. „Kein echtes Wort / Unsinn“).
-- **Bildsuche:** live über Wikipedia, Wikimedia Commons und Openverse, mit
-  Browser-Cache und optionalem Server-Cache; bei fehlendem Bild typografischer
-  Monogramm-Platzhalter. Bildnachweise und Lizenzen stehen auf der Kartenrückseite.
+- **Bildsuche:** zuerst für das **ganze zusammengesetzte Wort** („Baumring“), nur
+  wenn es dazu nichts gibt für den zweiten Wortteil („Ring“). Quellen: Wikipedia,
+  Wikimedia Commons, Openverse. Bildnachweise stehen auf der Kartenrückseite.
 - **Memorykarten-Design:** weiße Ränder, Foto + Wort, 3D-Tilt, Karten-Flip.
 - **Tastatur:** `Leertaste`/`N` neues Paar, `1`/`2` Karte umdrehen, `L` merken,
   `M` melden, `/` suchen, `I` Info, `Esc` schließen.
 
-## Die Regel
+## Die Regel – es zählt der Klang
 
 Aus einem Wort aus zwei Teilen `A + C` werden die Anfangslaute (Onsets) getauscht:
 
 ```
-Mast + ferkel  →  Fast + merkel
+Mast + ferkel   →   Fast + merkel
 ```
 
-Allgemein: `A = o1 + r1`, `C = o2 + r2` → `W1 = o1 + r1 + o2 + r2`,
-`W2 = o2 + r1 + o1 + r2`. Beide Wortteile tauschen also ihren Anfangslaute, der
-Rest bleibt gleich. Im Anker-Modus ist `W1` ein echtes Kompositum aus dem
-Wörterbuch; im Wild-Modus werden zwei Wörter frei kombiniert. Beide Teile des
-Ergebnisses müssen als eigenständige Wörter im Wörterbuch existieren; Paare mit
-geläufigen Wörtern werden bevorzugt.
+Allgemein: `A = o1 + r1`, `C = o2 + r2`, `W1 = o1 r1 o2 r2`, `W2 = o2 r1 o1 r2`.
+Beide Wortteile tauschen ihren Anfangslaut, der Rest bleibt gleich. Beide Teile des
+Ergebnisses müssen eigenständige, echte Wörter sein.
+
+**Lautgleiche Schreibweisen zählen.** Aus `Plan + Wagen` wird nicht „Wan + Plagen“,
+sondern `Wahn + Plagen`: Das *a* in „Plan“ ist lang, also schreibt man es wie in
+„Wahn“. Zugelassen sind Dehnungs-h, `aa`/`ee`/`oo`, `ie`/`i`, `ei`/`ai`/`ey`,
+`eu`/`äu`, `ph`/`f`, `th`/`t`, `x`/`chs` und Auslautverhärtung (`d`/`t`, `b`/`p`,
+`g`/`k`) – aber nur, wenn die gewählte Schreibweise ein geläufiges deutsches
+Substantiv ist und die wörtliche Schreibweise kein gut belegtes Wort. Bei solchen
+Paaren steht über den Karten, was angepasst wurde („lautgleich: „Wan“ → „Wahn““).
+Auch die alte Paarliste (`list.txt`) enthält solche Schreibvarianten.
+
+Paare, deren Teile gleiche Reste haben (`Auf + Lauf`), werden ausgelassen, weil sich
+dabei nur die Reihenfolge der Teile ändern würde.
+
+## Community-Liste (ohne eigene Datenbank)
+
+Wer ein Paar merkt, gibt ihm anonym eine Stimme. Die Liste liegt als **ein kleines
+JSON-Dokument** auf [api.restful-api.dev](https://restful-api.dev/) (kostenlos, ohne
+Konto, CORS für alle Origins) – deshalb funktioniert sie auf GitHub Pages ohne Server.
+
+- Gespeichert werden nur das Wortpaar und eine zufällige Browser-Kennung (keine
+  Namen, keine Konten). Der Speicherdienst sieht beim Zugriff die IP-Adresse; jeder
+  kann die Liste lesen. Das Teilen lässt sich im Tab „Community“ abschalten.
+- Stimmen sind Mengen von Kennungen: Doppelklicks oder Wiederholungen zählen nie
+  doppelt, gleichzeitige Änderungen überschreiben sich nicht (jede Änderung wird auf
+  die frischeste Kopie angewendet). Nicht gesendete Stimmen bleiben lokal in einer
+  Warteschlange.
+- Das Dokument ist öffentlich beschreibbar. Deshalb wird alles beim Lesen geprüft:
+  nur Buchstaben, nur Paare, die die Swap-Regel erfüllen, keine gesperrten Wörter.
+- **Grenzen:** Der kostenlose Speicher erlaubt 50 Anfragen pro Tag und Besucher; die
+  App fragt deshalb nur bei Bedarf und bündelt Änderungen. Ist das Limit erreicht,
+  zeigt die App die zuletzt geladene Liste. Wer mehr Traffic erwartet, tauscht den
+  Speicher aus (`COMMUNITY_OBJECT` bzw. `restfulTransport` in `web/assets/app.js`;
+  jeder Dienst mit `read()`/`write()` reicht).
 
 ## Wörterbuch
 
@@ -51,6 +85,12 @@ Wortformen):
 - German-Words-Library (abgeleitet aus Wiktionary, CC BY-SA)
 - all-the-german-words (Wiktionary + Letterpress, CC BY-SA)
 - LibreOffice `de_DE_frami` / igerman98 Hunspell-Stämme (GPL)
+
+Wortränge (`!`, `!!`, `!!!`) entstehen aus der Abdeckung in diesen Listen und aus
+Worthäufigkeiten ([wordfreq](https://github.com/rspeer/wordfreq)): „Alltagswörter“
+sind im Deutschen häufig *und* deutlich deutscher als englisch (daher „Wahn“, nicht
+„Wan“). Vor dem Speichern wird für jedes Kompositum geprüft, dass beide getauschten
+Wörter wirklich existieren – so liefert jeder gespeicherte Anker garantiert ein Paar.
 
 Dazu kommen die Wortteile der historischen `list.txt` (113.773 Paare) als Referenz
 und für die Suche. Die Rechte an dieser übernommenen Liste und an „Gemischtes
@@ -66,42 +106,60 @@ Voraussetzung: Python 3 (nur Standardbibliothek, kein PHP nötig).
 python serve.py
 ```
 
-Der Server öffnet automatisch `http://127.0.0.1:8787/`. Optionen:
-`--port 8791` für einen anderen Port, `--no-browser` zum Starten ohne Browser.
-Der lokale Server bietet zusätzlich einen Bild-Cache unter `/api/image`
-(`tools/live_image_cache.json`).
+Der Server öffnet automatisch `http://127.0.0.1:8787/` und liefert nur die
+statischen Dateien aus. Optionen: `--port 8791`, `--no-browser`. Wörterbuch,
+Generator und Bildsuche laufen komplett im Browser.
 
-**Statisches Hosting:** Der Ordner `web/` ist eine reine statische Website und
-kann z. B. auf GitHub Pages, Netlify oder jedem Webserver ausgeliefert werden.
-Ohne `/api/image` fragt die App Wikipedia, Wikimedia Commons und Openverse direkt
-im Browser ab und cached die Ergebnisse lokal.
+## Veröffentlichung (GitHub Pages)
+
+`.github/workflows/pages.yml` veröffentlicht den Ordner `web/` **bei jedem Push auf
+`main`** neu (oder manuell über „Run workflow“ im Actions-Tab). Der Workflow setzt
+dabei automatisch eine neue Versionsnummer in die Asset-Links (kein veralteter
+Browser-Cache) und legt `version.json` mit Commit und Zeitpunkt ab:
+https://dennismenze.github.io/fastmerkel/version.json. Ein getrennter Job prüft die
+JavaScript-Syntax und führt die Tests aus; er blockiert die Veröffentlichung nicht.
+
+## Tests
+
+```powershell
+node --test tests/
+```
+
+Prüft Generator (Regel, Lautgleichheit, nur echte Wörter, Anker-Pool), die
+Community-Logik (Stimmen, Warteschlange, Validierung) und die Bildsuche
+(Kompositum zuerst, Weiterleitungen, Begriffsklärungen, Fehlerfälle) – alles ohne
+Netzwerk.
 
 ## Projektstruktur
 
 ```
-web/                  statische Website (index.html, assets/, favicon.svg)
-  assets/app.js       UI, Bildsuche, Favoriten, Suche, Modals
-  assets/generator.js Paargenerator (Anker- und Wilder-Modus)
-  assets/dictionary.js Wörterbuch-Payload (Reimgruppen + Anker)
-  assets/data.js      Klassiker + historische Paarliste
-  assets/images.js    vorberechnete Bildmap
-  assets/styles.css   Memorykarten-Design
-serve.py              lokaler Server + /api/image (Wikipedia/Commons/Openverse, Cache)
-tools/                Build-Skripte und Bild-Cache
-list.txt              historische Paarliste (Referenz)
-.github/workflows/    GitHub-Pages-Deployment
+web/                      statische Website (index.html, assets/, favicon.svg)
+  assets/app.js           UI, Favoriten, Suche, Community-Ansicht, Modals
+  assets/generator.js     Paargenerator, Lautgleichheit (Anker- und Wilder-Modus)
+  assets/imagesearch.js   Bildsuche (Wikipedia, Commons, Openverse)
+  assets/community.js     Community-Liste (Stimmen, Validierung, Warteschlange)
+  assets/dictionary.js    Wörterbuch-Payload (Reimgruppen + Anker)
+  assets/data.js          Klassiker + historische Paarliste
+  assets/images.js        vorberechnete Bildmap
+  assets/styles.css       Memorykarten-Design
+serve.py                  kleiner lokaler Webserver
+tests/                    Node-Tests (node --test tests/)
+tools/                    Build-Skripte (Wörterbuch, Daten, Bildmap)
+list.txt                  historische Paarliste (Referenz)
+.github/workflows/        GitHub-Pages-Deployment + Tests
 ```
 
-Die Build-Skripte in `tools/` (`build_dictionary.py`, `build_data.py`) erzeugen
-`dictionary.js`, `data.js` und `images.js` neu. Die großen Quell-Downloads unter
-`tools/dicts/` und die Build-Caches sind nicht im Repository enthalten.
+Die Build-Skripte in `tools/` erzeugen `dictionary.js` (`build_dictionary.py`,
+benötigt `pip install -r tools/requirements.txt`), `data.js` und `images.js`
+(`build_data.py`) neu. Die großen Quell-Downloads unter `tools/dicts/` und die
+Build-Caches sind nicht im Repository enthalten.
 
 ## Lizenz & Rechte
 
 Der eigene Quellcode dieses Projekts steht unter der **MIT-Lizenz** (siehe
 [`LICENSE`](LICENSE)). Diese Lizenz erstreckt sich **nicht** auf übernommene
-Inhalte Dritter: Wörterbuchquellen, die historische Paarliste, klassische Paare
-sowie Bilder und Texte von Wikipedia, Wikimedia Commons und Openverse unterliegen
-den jeweiligen Lizenzen und Rechten der Urheber bzw. Rechteinhaber. „Gemischtes
-Doppel“ und „Fastmerkel“ werden ohne Gewähr und ohne Anspruch auf Rechte Dritter
-verwendet.
+Inhalte Dritter: Wörterbuchquellen, Worthäufigkeiten, die historische Paarliste,
+klassische Paare sowie Bilder und Texte von Wikipedia, Wikimedia Commons und
+Openverse unterliegen den jeweiligen Lizenzen und Rechten der Urheber bzw.
+Rechteinhaber. „Gemischtes Doppel“ und „Fastmerkel“ werden ohne Gewähr und ohne
+Anspruch auf Rechte Dritter verwendet.

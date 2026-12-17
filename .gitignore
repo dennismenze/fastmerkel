@@ -6,7 +6,6 @@ __pycache__/
 # Large downloaded sources and build caches
 tools/cache/
 tools/dicts/
-tools/live_image_cache.json
 
 # Legacy WordPress plugin files (kept locally as reference only)
 button.php
