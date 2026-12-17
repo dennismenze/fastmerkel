@@ -156,3 +156,21 @@ test('flag and logo thumbnails are not used as the picture of a word', async () 
   }]);
   assert.equal(await search.lookup('wiesbach'), null);
 });
+
+test('Openverse is a bonus source: its failure alone is a definite "no image" and it then rests', async () => {
+  let openverseCalls = 0;
+  const { search } = make([(host, p) => {
+    if (host === 'de.wikipedia.org' && p.titles) return json({ query: { pages: [{ title: 'Xyz', missing: true }] } });
+    if (host === 'commons.wikimedia.org') return json({ query: { pages: [] } });
+    if (host === 'api.openverse.org') {
+      openverseCalls++;
+      return { ok: false, status: 429, headers: { get: () => null }, json: async () => ({}) };
+    }
+    return null;
+  }]);
+  assert.equal(await search.lookup('xyzabc'), null);
+  const callsAfterFirst = openverseCalls;
+  assert.ok(callsAfterFirst >= 1);
+  assert.equal(await search.lookup('qrstuv'), null);
+  assert.equal(openverseCalls, callsAfterFirst, 'no further Openverse requests while it rests');
+});

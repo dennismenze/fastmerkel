@@ -352,9 +352,19 @@
       return null;
     }
 
-    // Step 4: Openverse, only results that really name the word.
+    // Step 4: Openverse, only results that really name the word. A best-effort
+    // extra source: anonymous access is rate limited hard (and its error pages
+    // carry no CORS headers), so after a failure it rests for ten minutes.
+    let openverseRestUntil = 0;
     async function stepOpenverse(term) {
-      const data = await getJson(OPENVERSE + '?' + new URLSearchParams({ q: term, page_size: '10' }).toString());
+      if (Date.now() < openverseRestUntil) return null;
+      let data;
+      try {
+        data = await getJson(OPENVERSE + '?' + new URLSearchParams({ q: term, page_size: '10' }).toString());
+      } catch (err) {
+        openverseRestUntil = Date.now() + 10 * 60 * 1000;
+        throw err;
+      }
       const items = Array.isArray(data.results) ? data.results : [];
       for (let i = 0; i < items.length; i++) {
         const it = items[i] || {};
@@ -383,17 +393,18 @@
       if (term.length < 2) return null;
       let transient = false;
       const steps = [
-        ['Wikipedia-Titel', stepTitle],
-        ['Wikipedia-Suche', stepSearch],
-        ['Wikimedia Commons', stepCommons],
-        ['Openverse', stepOpenverse]
+        ['Wikipedia-Titel', stepTitle, false],
+        ['Wikipedia-Suche', stepSearch, false],
+        ['Wikimedia Commons', stepCommons, false],
+        ['Openverse', stepOpenverse, true]
       ];
       for (let i = 0; i < steps.length; i++) {
         try {
           const found = await steps[i][1](term);
           if (found) return found;
         } catch (err) {
-          transient = true;
+          // An unavailable bonus source (Openverse) does not make the answer "unsure".
+          if (!steps[i][2]) transient = true;
           if (options.onError) options.onError(steps[i][0], term, err);
           // Rate limited: do not hammer the remaining sources.
           if (err && err.status === 429) break;

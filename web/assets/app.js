@@ -1186,6 +1186,7 @@
       '</ul>' +
       '<h3>Hinweis &amp; Rechte</h3>' +
       '<p class="modal-small"><b>Fastmerkel ist ein inoffizielles Fan- und Hobbyprojekt.</b> Es steht in keiner Verbindung zum SZ Magazin oder zur Süddeutschen Zeitung. Alle Rechte an „Gemischtes Doppel“, den übernommenen klassischen Paaren, Namen und sonstigen Inhalten liegen bei den jeweiligen Rechteinhabern. Die Nutzung erfolgt ohne Gewähr und ohne Anspruch auf Vollständigkeit.</p>' +
+      '<p class="modal-small"><b>Datenschutz:</b> Fastmerkel hat keinen eigenen Server, setzt keine Cookies und legt Favoriten, Meldungen und Bild-Cache nur in deinem Browser ab (localStorage). Die Seite wird über GitHub Pages ausgeliefert. Bilder und die Community-Liste lädt dein Browser direkt von Wikipedia/Wikimedia, Openverse und api.restful-api.dev; diese Dienste sehen dabei deine IP-Adresse.</p>' +
       '<p class="modal-small">Wortlisten: davidak/wortliste (GPL-3.0), German-Words-Library und all-the-german-words (Wiktionary, CC BY-SA), LibreOffice de_DE_frami / igerman98 (GPL); Worthäufigkeiten: wordfreq (Apache-2.0 / CC BY-SA). Bilder: Wikipedia-Artikelbilder, Wikimedia-Commons- und Openverse-Suche; Autoren und Lizenzen stehen auf der Rückseite jeder Karte. Favoriten, Meldungen und der Bild-Cache liegen nur lokal in deinem Browser. Der Quellcode dieses Projekts steht unter der MIT-Lizenz; für die genannten Daten- und Bildquellen gelten deren Lizenzen.</p>' +
       '<div class="modal-actions"><button class="btn-primary" type="button" data-modal-close>Alles klar</button></div>';
     openModal('info', html);
@@ -1379,6 +1380,8 @@
     initModal();
     initCommunity();
     initKeyboard();
+    // Votes that could not be sent last time are delivered shortly after start.
+    if (COMMUNITY.status().pending) setTimeout(() => { COMMUNITY.sync().then(() => { if (state.tab === 'community') renderCommunity(); }); }, 3000);
     const hashTab = (location.hash || '').replace('#', '');
     if (TABS.includes(hashTab)) state.tab = hashTab;
     renderTabView();
