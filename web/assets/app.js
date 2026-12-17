@@ -142,6 +142,7 @@
     query: '',
     searchResults: [],
     renderedPair: null,
+    cardsKey: null,
     modalKind: null,
     lastFocus: null
   };
@@ -383,6 +384,11 @@
 
   function initCards() {
     cardEls.forEach((c) => {
+      // A finished animation would start over every time the view is hidden and
+      // shown again (other tab and back), so the class is removed once it is done.
+      c.slot.addEventListener('animationend', (e) => {
+        if (e.target === c.slot && e.animationName === 'dealIn') c.slot.classList.remove('is-dealing');
+      });
       c.card.addEventListener('click', (e) => {
         if (e.target.closest && e.target.closest('a')) return;
         toggleFlip(c.idx);
@@ -506,6 +512,23 @@
     c.fallback.style.setProperty('--ph-hue', String(hashHue(pair.words[idx])));
   }
 
+  // Recently shown pictures stay in memory, so going back to a pair (another
+  // tab, Klassiker, Favoriten ...) shows them at once instead of loading again.
+  const keepAlive = new Map();
+  function holdImage(url) {
+    if (keepAlive.has(url)) {
+      const img = keepAlive.get(url);
+      keepAlive.delete(url);
+      keepAlive.set(url, img);
+      return;
+    }
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    keepAlive.set(url, img);
+    while (keepAlive.size > 40) keepAlive.delete(keepAlive.keys().next().value);
+  }
+
   function showImage(c, entry, term, onFail) {
     const token = c.token;
     let failed = false;
@@ -514,6 +537,7 @@
     c.img.onload = function () {
       if (c.token !== token) return;
       setPhotoState(c, 'image-ready');
+      holdImage(entry.u);
     };
     c.img.onerror = function () {
       if (c.token !== token || failed) return;
@@ -525,11 +549,60 @@
     c.img.src = entry.u;
   }
 
-  function resolveCardMedia(c, pair, idx) {
-    resetCardPhoto(c, pair, idx);
+  // The picture is already known (and usually in memory): no loading overlay,
+  // no fade-in - the card simply shows it.
+  function showCachedImage(c, entry, term, onFail) {
     const token = c.token;
+    setCredit(c, entry, term);
+    c.img.alt = 'Bild zu ' + (entry.p || term);
+    c.img.onload = function () {
+      if (c.token !== token) return;
+      setPhotoState(c, 'image-ready');
+      holdImage(entry.u);
+    };
+    c.img.onerror = function () {
+      if (c.token !== token) return;
+      c.img.onerror = null;
+      onFail();
+    };
+    if (c.img.getAttribute('src') !== entry.u) c.img.src = entry.u;
+    if (c.img.complete && c.img.naturalWidth > 0) {
+      c.card.classList.add('no-fade');
+      setPhotoState(c, 'image-ready');
+      holdImage(entry.u);
+      requestAnimationFrame(() => requestAnimationFrame(() => c.card.classList.remove('no-fade')));
+    } else {
+      setPhotoState(c, 'loading');
+    }
+  }
+
+  // Answer from the caches only: which picture can be shown right now?
+  function cachedMedia(primary, fallback) {
+    const first = ImageService.peek(primary);
+    if (first) return { entry: first, term: primary, allowFallback: true };
+    if (first === null && fallback && fallback !== primary) {
+      const second = ImageService.peek(fallback);
+      if (second) return { entry: second, term: fallback, allowFallback: false };
+    }
+    return null;
+  }
+
+  function resolveCardMedia(c, pair, idx) {
     const primary = normalizeTerm(pair.queries[idx]);
     const fallback = normalizeTerm(pair.fallbackQueries[idx]);
+    const cached = cachedMedia(primary, fallback);
+    if (cached) {
+      c.token++;
+      c.img.onload = null;
+      c.img.onerror = null;
+      const parts = pair.parts[idx];
+      c.monoA.textContent = cap(parts[0][0] || '');
+      c.monoB.textContent = cap(parts[1][0] || '');
+      c.fallback.style.setProperty('--ph-hue', String(hashHue(pair.words[idx])));
+    } else {
+      resetCardPhoto(c, pair, idx);
+    }
+    const token = c.token;
     const stale = () => c.token !== token;
     const place = () => {
       if (stale()) return;
@@ -538,14 +611,14 @@
       c.creditMini.title = 'Für dieses Wort wurde kein Bild gefunden.';
       c.creditBody.textContent = 'Kein Bild gefunden – das Motiv wird typografisch dargestellt.';
     };
-    const tryShow = (entry, term, allowFallback) => {
+    const tryShow = (entry, term, allowFallback, quiet) => {
       if (stale()) return;
-      showImage(c, entry, term, () => {
+      (quiet ? showCachedImage : showImage)(c, entry, term, () => {
         if (stale()) return;
         if (allowFallback && fallback && fallback !== term) {
           ImageService.lookup(fallback).then((fb) => {
             if (stale()) return;
-            if (fb) tryShow(fb, fallback, false);
+            if (fb) tryShow(fb, fallback, false, false);
             else place();
           });
         } else {
@@ -553,13 +626,13 @@
         }
       });
     };
+    if (cached) { tryShow(cached.entry, cached.term, cached.allowFallback, true); return; }
     const known = ImageService.peek(primary);
-    if (known) { tryShow(known, primary, true); return; }
     if (known === null) {
       if (fallback && fallback !== primary) {
         ImageService.lookup(fallback).then((fb) => {
           if (stale()) return;
-          if (fb) tryShow(fb, fallback, false); else place();
+          if (fb) tryShow(fb, fallback, false, false); else place();
         });
       } else {
         place();
@@ -568,11 +641,11 @@
     }
     ImageService.lookup(primary).then((entry) => {
       if (stale()) return;
-      if (entry) { tryShow(entry, primary, true); return; }
+      if (entry) { tryShow(entry, primary, true, false); return; }
       if (fallback && fallback !== primary) {
         return ImageService.lookup(fallback).then((fb) => {
           if (stale()) return;
-          if (fb) tryShow(fb, fallback, false); else place();
+          if (fb) tryShow(fb, fallback, false, false); else place();
         });
       }
       place();
@@ -580,11 +653,24 @@
   }
 
   // ------------------------------------------------------- pair rendering
+  // What the two cards show: the words and which pictures are asked for.
+  function displayKey(pair) {
+    return pair.id + '#' + pair.queries.join('~');
+  }
+
   function renderPair(pair, context) {
     if (!pair) return;
     context = context || {};
     state.renderedPair = pair;
     renderMeta(pair, context);
+    // Back from another tab (Community, search ...) the cards still show this very
+    // pair: keep them exactly as they are - pictures, flip state, no new deal.
+    if (state.cardsKey === displayKey(pair)) {
+      renderControls();
+      updateFavCount();
+      return;
+    }
+    state.cardsKey = displayKey(pair);
     const maxLen = Math.max(pair.words[0].length, pair.words[1].length);
     const lenClass = maxLen <= 11 ? 'len-s' : maxLen <= 15 ? 'len-m' : maxLen <= 19 ? 'len-l' : 'len-xl';
     for (let i = 0; i < 2; i++) {
