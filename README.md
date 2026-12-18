@@ -27,7 +27,8 @@ Community-Liste der beliebtesten Paare.
 - **Melden:** Paare lokal melden (z. B. „Kein echtes Wort / Unsinn“).
 - **Bildsuche:** zuerst für das **ganze zusammengesetzte Wort** („Baumring“), nur
   wenn es dazu nichts gibt für den zweiten Wortteil („Ring“). Quellen: Wikipedia,
-  Wikimedia Commons, Openverse. Bildnachweise stehen auf der Kartenrückseite.
+  Wikimedia Commons, Openverse. Bilder werden in passenden Wikimedia-Größen
+  geladen und lokal gecacht. Bildnachweise stehen auf der Kartenrückseite.
 - **Inhaltsfilter ohne KI:** sexuelle, vulgäre, gewalttätige und ekelerregende Wörter
   sowie Politisches (Politiker, Parteien, Wahlen …) tauchen bei Zufall, Suche,
   Klassikern und Community nicht auf; bei Bildern gelten zusätzliche Regeln. Siehe

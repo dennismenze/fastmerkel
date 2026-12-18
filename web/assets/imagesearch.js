@@ -90,6 +90,93 @@
     return !!findWholeWord(text, term);
   }
 
+  // Wikimedia only serves pre-rendered thumbnail widths (buckets). The card
+  // needs much less than the old 960px thumb on most screens, so serve the
+  // matching bucket and let srcset pick the right one.
+  const THUMB_BUCKETS = [330, 500, 960, 1280];
+  const CARD_PHOTO_SIZES = '(max-width: 620px) 210px, 400px';
+
+  function wikiThumbInfo(value) {
+    let parsed;
+    try {
+      parsed = new URL(String(value || ''));
+    } catch (err) {
+      return null;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'thumb.wikimedia.org' && host !== 'upload.wikimedia.org') return null;
+    const path = parsed.pathname;
+    const thumb = path.match(/^(.*\/)((?:[a-z0-9]+-)*?)(\d+)px-([^/]+)$/i);
+    if (thumb) {
+      return {
+        kind: 'thumb',
+        origin: parsed.origin,
+        base: thumb[1],
+        prefix: thumb[2],
+        width: Number(thumb[3]),
+        name: thumb[4]
+      };
+    }
+    if (host === 'upload.wikimedia.org') {
+      const original = path.match(/^(\/wikipedia\/[^/]+\/)([0-9a-f])\/([0-9a-f]{2})\/([^/]+)$/i);
+      if (original) {
+        return {
+          kind: 'original',
+          origin: parsed.origin,
+          project: original[1],
+          hashA: original[2],
+          hashAB: original[3],
+          name: original[4]
+        };
+      }
+    }
+    return null;
+  }
+
+  // Same Wikimedia thumbnail (or an original upload) at another bucket width.
+  // Returns null for other hosts and for URLs that are not Wikimedia files.
+  function thumbAtWidth(value, width) {
+    const info = wikiThumbInfo(value);
+    const w = Math.round(Number(width) || 0);
+    if (!info || w < 1) return null;
+    if (info.kind === 'thumb') {
+      return info.origin + info.base + info.prefix + w + 'px-' + info.name;
+    }
+    return 'https://thumb.wikimedia.org' + info.project + 'thumb/' +
+      info.hashA + '/' + info.hashAB + '/' + info.name + '/' + w + 'px-' + info.name;
+  }
+
+  // What the <img> should load for one image entry: a small valid candidate,
+  // a srcset with the larger Wikimedia buckets for dense/high-DPR screens,
+  // and retry candidates for the rare small original where a bucket is missing.
+  function imagePlan(value) {
+    const raw = String(value || '');
+    const info = raw ? wikiThumbInfo(raw) : null;
+    if (!info) return { src: raw, srcset: '', sizes: '', retry: raw ? [raw] : [] };
+    if (info.kind === 'thumb') {
+      if (!(info.width >= 500)) return { src: raw, srcset: '', sizes: '', retry: [raw] };
+      const widths = THUMB_BUCKETS.filter(function (w) { return w < info.width; });
+      if (widths.indexOf(info.width) === -1) widths.push(info.width);
+      const src = thumbAtWidth(raw, 500) || raw;
+      const srcset = widths.map(function (w) {
+        return thumbAtWidth(raw, w) + ' ' + w + 'w';
+      }).join(', ');
+      const retry = [src];
+      if (info.width >= 960 && raw !== src) retry.push(raw);
+      return { src: src, srcset: srcset, sizes: CARD_PHOTO_SIZES, retry: retry };
+    }
+    const small = thumbAtWidth(raw, 330);
+    const medium = thumbAtWidth(raw, 500);
+    if (!small || !medium) return { src: raw, srcset: '', sizes: '', retry: [raw] };
+    return {
+      src: medium,
+      srcset: small + ' 330w, ' + medium + ' 500w',
+      sizes: CARD_PHOTO_SIZES,
+      retry: [medium, raw]
+    };
+  }
+
   // How well does a Commons file name describe the term? 0 = unrelated.
   // Photos of a subject are named after it ("Heidekraut blossom.jpg"), so:
   //   - exactly the term                         -> best
@@ -237,7 +324,7 @@
     }
 
     const PAGE_PARAMS = {
-      action: 'query', prop: 'pageimages|pageprops|categories', piprop: 'thumbnail|name', pithumbsize: '720',
+      action: 'query', prop: 'pageimages|pageprops|categories', piprop: 'thumbnail|name', pithumbsize: '500',
       clshow: '!hidden', cllimit: 'max'
     };
 
@@ -364,7 +451,7 @@
     async function stepCommons(term) {
       const data = await getJson(wikiUrl(COMMONS, {
         action: 'query', generator: 'search', gsrsearch: term, gsrnamespace: '6', gsrlimit: '15',
-        prop: 'imageinfo', iiprop: 'url|extmetadata|size', iiurlwidth: '720'
+        prop: 'imageinfo', iiprop: 'url|extmetadata|size', iiurlwidth: '500'
       }));
       const ranked = [];
       ((data.query && data.query.pages) || []).forEach(function (pg) {
@@ -447,24 +534,39 @@
       if (term.length < 2) return null;
       if (Safety.isSensitiveImageTerm(term)) return null;
       let transient = false;
-      const steps = [
-        ['Wikipedia-Titel', stepTitle, false],
-        ['Wikipedia-Suche', stepSearch, false],
-        ['Wikimedia Commons', stepCommons, false],
-        ['Openverse', stepOpenverse, true]
-      ];
-      for (let i = 0; i < steps.length; i++) {
-        try {
-          const found = await steps[i][1](term);
-          if (found) return found;
-        } catch (err) {
-          // An unavailable bonus source (Openverse) does not make the answer "unsure".
-          if (!steps[i][2]) transient = true;
-          if (options.onError) options.onError(steps[i][0], term, err);
-          // Rate limited: do not hammer the remaining sources.
-          if (err && err.status === 429) break;
-        }
+      function failed(name, err, bonus) {
+        if (!bonus) transient = true;
+        if (options.onError) options.onError(name, term, err);
       }
+
+      // The article title is the best answer; ask it first. If there is no
+      // article (by far the common case for a long compound), the remaining
+      // sources run side by side instead of one after another, but their
+      // priority stays the same: article search, Commons, then Openverse.
+      try {
+        const found = await stepTitle(term);
+        if (found) return found;
+      } catch (err) {
+        failed('Wikipedia-Titel', err, false);
+        // Rate limited: do not hammer the remaining sources.
+        if (err && err.status === 429) return { none: true, transient: true };
+      }
+
+      function run(name, step, bonus) {
+        return step(term).then(
+          function (entry) { return { entry: entry }; },
+          function (err) { failed(name, err, bonus); return { error: err }; }
+        );
+      }
+      const search = run('Wikipedia-Suche', stepSearch, false);
+      const commons = run('Wikimedia Commons', stepCommons, false);
+      const openverse = run('Openverse', stepOpenverse, true);
+      const fromSearch = await search;
+      if (fromSearch.entry) return fromSearch.entry;
+      const fromCommons = await commons;
+      if (fromCommons.entry) return fromCommons.entry;
+      const fromOpenverse = await openverse;
+      if (fromOpenverse.entry) return fromOpenverse.entry;
       return transient ? { none: true, transient: true } : null;
     }
 
@@ -478,6 +580,8 @@
     stemVariants: stemVariants,
     acceptableThumb: acceptableThumb,
     isNoisyName: isNoisyName,
-    containsWholeWord: containsWholeWord
+    containsWholeWord: containsWholeWord,
+    thumbAtWidth: thumbAtWidth,
+    imagePlan: imagePlan
   };
 });

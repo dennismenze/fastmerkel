@@ -264,3 +264,89 @@ test('Openverse results flagged as mature or sensitive are skipped', async () =>
   const ok = await run({});
   assert.equal(ok && ok.src, 'openverse');
 });
+
+// ------------------------------------------------------------- image sizes
+test('Wikimedias thumbnails can be rewritten to the standard smaller buckets', () => {
+  const bach = 'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/WeesenerBach.JPG/960px-WeesenerBach.JPG';
+  assert.equal(IS.thumbAtWidth(bach, 500),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/WeesenerBach.JPG/500px-WeesenerBach.JPG');
+  assert.equal(IS.thumbAtWidth(bach, 330),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/WeesenerBach.JPG/330px-WeesenerBach.JPG');
+  const tif = 'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7d/ETH-BIB-Weite-LBS_H1-025045.tif/lossy-page1-960px-ETH-BIB-Weite-LBS_H1-025045.tif.jpg';
+  assert.equal(IS.thumbAtWidth(tif, 500),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7d/ETH-BIB-Weite-LBS_H1-025045.tif/lossy-page1-500px-ETH-BIB-Weite-LBS_H1-025045.tif.jpg');
+  const original = 'https://upload.wikimedia.org/wikipedia/commons/5/53/Location_of_Baq%C3%AAn_within_Xizang_%28China%29.png';
+  assert.equal(IS.thumbAtWidth(original, 500),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/53/Location_of_Baq%C3%AAn_within_Xizang_%28China%29.png/500px-Location_of_Baq%C3%AAn_within_Xizang_%28China%29.png');
+  assert.equal(IS.thumbAtWidth('https://api.openverse.org/x.jpg', 500), null);
+});
+
+test('imagePlan picks 330/500/960 px candidates and keeps a retry path', () => {
+  const base = 'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/WeesenerBach.JPG/';
+  const url = base + '960px-WeesenerBach.JPG';
+  const plan = IS.imagePlan(url);
+  assert.equal(plan.src, base + '500px-WeesenerBach.JPG');
+  assert.match(plan.srcset, /330px-WeesenerBach\.JPG 330w/);
+  assert.match(plan.srcset, /500px-WeesenerBach\.JPG 500w/);
+  assert.match(plan.srcset, /960px-WeesenerBach\.JPG 960w/);
+  assert.deepEqual(plan.retry, [base + '500px-WeesenerBach.JPG', url]);
+  assert.ok(plan.sizes.indexOf('max-width') !== -1);
+
+  const original = 'https://upload.wikimedia.org/wikipedia/commons/f/f4/Leivinarkki.jpg';
+  const direct = IS.imagePlan(original);
+  assert.equal(direct.src, 'https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f4/Leivinarkki.jpg/500px-Leivinarkki.jpg');
+  assert.match(direct.srcset, /330px-Leivinarkki\.jpg 330w/);
+  assert.match(direct.srcset, /500px-Leivinarkki\.jpg 500w/);
+  assert.equal(direct.retry[1], original);
+
+  const small = IS.imagePlan(base + '250px-WeesenerBach.JPG');
+  assert.equal(small.srcset, '');
+  assert.equal(small.src, base + '250px-WeesenerBach.JPG');
+
+  const other = IS.imagePlan('https://api.openverse.org/x.jpg');
+  assert.equal(other.src, 'https://api.openverse.org/x.jpg');
+  assert.equal(other.srcset, '');
+});
+
+test('image requests ask Wikimedia for the 500px bucket', async () => {
+  const { search, fetch } = make([]);
+  await search.lookup('xyzabc');
+  const title = fetch.seen.find((s) => s.host === 'de.wikipedia.org' && s.params.titles === 'xyzabc');
+  assert.equal(title && title.params.pithumbsize, '500');
+  const commons = fetch.seen.find((s) => s.host === 'commons.wikimedia.org' && s.params.generator === 'search');
+  assert.equal(commons && commons.params.iiurlwidth, '500');
+});
+
+test('remaining sources run in parallel but article search still wins', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const fetch = async (url) => {
+    const u = new URL(url);
+    const p = Object.fromEntries(u.searchParams.entries());
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await wait(10);
+    active--;
+    if (u.hostname === 'de.wikipedia.org' && p.titles) {
+      return json({ query: { pages: [{ title: 'Xyzabc', missing: true }] } });
+    }
+    if (u.hostname === 'de.wikipedia.org' && p.generator === 'search') {
+      return json({ query: { pages: [
+        { title: 'Xyzabc', index: 1, thumbnail: { source: 'https://upload.wikimedia.org/x/Xyzabc.jpg', width: 500, height: 400 } }
+      ] } });
+    }
+    if (u.hostname === 'commons.wikimedia.org') {
+      return json({ query: { pages: [{
+        title: 'File:Xyzabc photo.jpg', index: 1,
+        imageinfo: [{ thumburl: 'https://upload.wikimedia.org/wikipedia/commons/x/xx/Xyzabc_photo.jpg', thumbwidth: 500, thumbheight: 400 }]
+      }] } });
+    }
+    if (u.hostname === 'api.openverse.org') return json({ results: [] });
+    return json({ query: { pages: [] } });
+  };
+  const search = IS.create({ fetch, retryDelay: 0 });
+  const r = await search.lookup('xyzabc');
+  assert.equal(r && r.src, 'wiki');
+  assert.ok(maxActive >= 3, 'search, Commons and Openverse overlap: ' + maxActive);
+});

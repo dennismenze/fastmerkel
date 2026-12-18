@@ -230,6 +230,16 @@
     onError: (step, term, err) => console.warn('[Fastmerkel] Bildsuche (' + step + ') für „' + term + '“:', err && err.message ? err.message : err)
   });
 
+  const imagePlans = new Map();
+  function planFor(entry) {
+    const url = entry && entry.u ? String(entry.u) : '';
+    if (imagePlans.has(url)) return imagePlans.get(url);
+    const plan = window.FastmerkelImageSearch.imagePlan(url);
+    if (imagePlans.size > 600) imagePlans.clear();
+    imagePlans.set(url, plan);
+    return plan;
+  }
+
   // Pictures found by earlier versions were not checked by the content filter.
   try { localStorage.removeItem('fm_imgcache_v1'); localStorage.removeItem('fm_imgcache_v2'); } catch (err) { /* ignore */ }
 
@@ -516,6 +526,8 @@
     c.img.onload = null;
     c.img.onerror = null;
     c.img.removeAttribute('src');
+    c.img.removeAttribute('srcset');
+    c.img.removeAttribute('sizes');
     c.img.alt = '';
     setPhotoState(c, 'loading');
     c.creditMini.textContent = 'Bild wird gesucht …';
@@ -531,6 +543,7 @@
   // tab, Klassiker, Favoriten ...) shows them at once instead of loading again.
   const keepAlive = new Map();
   function holdImage(url) {
+    if (!url) return;
     if (keepAlive.has(url)) {
       const img = keepAlive.get(url);
       keepAlive.delete(url);
@@ -544,47 +557,80 @@
     while (keepAlive.size > 40) keepAlive.delete(keepAlive.keys().next().value);
   }
 
+  function applyImagePlan(img, plan) {
+    img.removeAttribute('srcset');
+    img.removeAttribute('sizes');
+    if (plan.srcset && plan.sizes) {
+      img.srcset = plan.srcset;
+      img.sizes = plan.sizes;
+    }
+    if (img.getAttribute('src') !== plan.src) img.src = plan.src;
+  }
+
+  // A failed candidate (e.g. a file without that thumbnail bucket) tries the
+  // next larger Wikimedia version once before the picture counts as broken.
+  function useImageFallback(c, img, token, plan, state) {
+    if (c.token !== token) return false;
+    const current = img.currentSrc || img.src || '';
+    state.tried.add(current);
+    let next = null;
+    while (state.attempt < plan.retry.length) {
+      const cand = plan.retry[state.attempt++];
+      if (cand && !state.tried.has(cand)) { next = cand; break; }
+    }
+    if (!next) return false;
+    state.tried.add(next);
+    img.removeAttribute('srcset');
+    img.removeAttribute('sizes');
+    img.src = next;
+    return true;
+  }
+
   function showImage(c, entry, term, onFail) {
     const token = c.token;
-    let failed = false;
+    const plan = planFor(entry);
+    const retry = { attempt: 0, tried: new Set() };
     setPhotoState(c, 'loading');
     setCredit(c, entry, term);
     c.img.onload = function () {
       if (c.token !== token) return;
       setPhotoState(c, 'image-ready');
-      holdImage(entry.u);
+      holdImage(c.img.currentSrc || plan.src);
     };
     c.img.onerror = function () {
-      if (c.token !== token || failed) return;
-      failed = true;
+      if (c.token !== token) return;
+      if (useImageFallback(c, c.img, token, plan, retry)) return;
       c.img.onerror = null;
       onFail();
     };
     c.img.alt = 'Bild zu ' + (entry.p || term);
-    c.img.src = entry.u;
+    applyImagePlan(c.img, plan);
   }
 
   // The picture is already known (and usually in memory): no loading overlay,
   // no fade-in - the card simply shows it.
   function showCachedImage(c, entry, term, onFail) {
     const token = c.token;
+    const plan = planFor(entry);
+    const retry = { attempt: 0, tried: new Set() };
     setCredit(c, entry, term);
     c.img.alt = 'Bild zu ' + (entry.p || term);
     c.img.onload = function () {
       if (c.token !== token) return;
       setPhotoState(c, 'image-ready');
-      holdImage(entry.u);
+      holdImage(c.img.currentSrc || plan.src);
     };
     c.img.onerror = function () {
       if (c.token !== token) return;
+      if (useImageFallback(c, c.img, token, plan, retry)) return;
       c.img.onerror = null;
       onFail();
     };
-    if (c.img.getAttribute('src') !== entry.u) c.img.src = entry.u;
+    applyImagePlan(c.img, plan);
     if (c.img.complete && c.img.naturalWidth > 0) {
       c.card.classList.add('no-fade');
       setPhotoState(c, 'image-ready');
-      holdImage(entry.u);
+      holdImage(c.img.currentSrc || plan.src);
       requestAnimationFrame(() => requestAnimationFrame(() => c.card.classList.remove('no-fade')));
     } else {
       setPhotoState(c, 'loading');
@@ -654,11 +700,14 @@
       }
       return;
     }
+    const fallbackPromise = fallback && fallback !== primary && ImageService.peek(fallback) === undefined
+      ? ImageService.lookup(fallback)
+      : null;
     ImageService.lookup(primary).then((entry) => {
       if (stale()) return;
       if (entry) { tryShow(entry, primary, true, false); return; }
       if (fallback && fallback !== primary) {
-        return ImageService.lookup(fallback).then((fb) => {
+        return (fallbackPromise || ImageService.lookup(fallback)).then((fb) => {
           if (stale()) return;
           if (fb) tryShow(fb, fallback, false, false); else place();
         });
