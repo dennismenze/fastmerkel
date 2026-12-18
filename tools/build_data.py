@@ -22,7 +22,7 @@ CURATED = [
     ("Mast", "ferkel", "Fast", "merkel", "ferkel", "angela merkel"),
     ("Schopf", "kuss", "Kopf", "schuss", "kuss", "kopfschuss"),
     ("Heide", "kraut", "Kreide", "haut", "besenheide", "geisha"),
-    ("Riesen", "wampe", "Wiese", "rampe", "sumō", "skispringen"),
+    ("Riesen", "wampe", "Wiesen", "rampe", "sumō", "skispringen"),
     ("Rost", "eimer", "Ost", "eimer", "eimer", "osterei"),
     ("Nacht", "licht", "Lacht", "nicht", "taschenlampe", "lachen"),
     ("Power", "shoppen", "Shower", "poppen", "einkaufszentrum", "dusche"),

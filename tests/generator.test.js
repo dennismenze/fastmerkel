@@ -29,6 +29,17 @@ test('phoneticKey merges spellings that sound alike', () => {
   different.forEach(([x, y]) => assert.notEqual(G.phoneticKey(x), G.phoneticKey(y), x + ' !~ ' + y));
 });
 
+test('classic: Riesenwampe / Wiesenrampe is spelled with the whole Wiesen part', () => {
+  require('../web/assets/data.js');
+  const data = global.FASTMERKEL_DATA;
+  const lines = String(data.raw || '').split('\n').slice(0, data.curatedCount);
+  const line = lines.find((l) => l.indexOf('Riesen,wampe,') === 0);
+  assert.equal(line, 'Riesen,wampe,Wiesen,rampe');
+  const parts = [['riesen', 'wampe'], ['wiesen', 'rampe']];
+  assert.ok(G.isSwapPair(parts));
+  assert.deepEqual(parts.map(G.displayWord), ['Riesenwampe', 'Wiesenrampe']);
+});
+
 test('classic: Nacht+Licht -> Lacht+Nicht', () => {
   const p = pairOf('nacht', 'licht');
   assert.deepEqual(p.words, ['Nachtlicht', 'Lachtnicht']);
