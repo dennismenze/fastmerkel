@@ -2,18 +2,21 @@
  * Fastmerkel community list.
  *
  * Everybody who "merkt" a pair adds one anonymous vote to it; the list is
- * sorted by votes. There is no server of our own: all pairs live in one small
- * JSON document on a public storage endpoint (see restfulTransport below).
+ * sorted by votes. The data lives in Supabase (Postgres behind PostgREST, see
+ * supabase/community.sql): two tables hold pairs and one row per vote, and two
+ * RPC functions read the list and apply votes atomically in one request.
  *
- *   document = { v: 1, pairs: { "<id>": { p: [[a, c], [a2, c2]], t: <ms>, v: ["voterId", ...] } } }
+ *   pairs = { id, parts: [[a, c], [a2, c2]], t }
+ *   votes = (pair_id, voter)   -- one row per browser and pair
  *
- * - Votes are sets of random per-browser ids, so repeating a request never
- *   counts twice and two people never overwrite each other's votes (each
- *   change is applied to the freshest remote copy before it is written back).
- * - The document is public, so everything read from it is validated: only
+ * - Votes are keyed by a random per-browser id, so repeating a request never
+ *   counts twice and two people voting at the same time never overwrite each
+ *   other (the primary key does the deduplication, not a read-modify-write of
+ *   one shared document).
+ * - The tables are public, so everything read from them is validated: only
  *   letters, only pairs that follow the Fastmerkel swap rule, no blocked words.
- * - Votes that cannot be sent (offline, daily quota of the free endpoint used
- *   up) stay in a local queue and are sent with the next successful sync.
+ * - Votes that cannot be sent (offline, server down) stay in a local queue and
+ *   are sent with the next successful sync.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -25,7 +28,7 @@
   'use strict';
 
   const MAX_ITEMS = 500;
-  const MAX_VOTES = 5000;
+  const MAX_LIKES = 5000;
   const FRESH_MS = 5 * 60 * 1000;
   const WORD_RE = /^[a-zäöüß]{1,13}$/;
   const VOTER_RE = /^[a-z0-9]{4,12}$/;
@@ -98,37 +101,47 @@
       });
     }
 
+    // Accepts the new row shape { parts, t, likes, mine } as well as the old
+    // cached document { p, t, v: [voter...] } and the old { pairs: {...} }.
     function sanitizeEntry(raw) {
       if (!raw || typeof raw !== 'object') return null;
-      const parts = cleanParts(raw.p);
+      const parts = cleanParts(raw.parts || raw.p);
       if (!parts || !isValid(parts) || isBlocked(parts)) return null;
-      const votes = [];
-      const seen = new Set();
+      let likes;
+      let mine;
       if (Array.isArray(raw.v)) {
-        for (let i = 0; i < raw.v.length && votes.length < MAX_VOTES; i++) {
-          const id = raw.v[i];
-          if (typeof id === 'string' && VOTER_RE.test(id) && !seen.has(id)) {
-            seen.add(id);
-            votes.push(id);
-          }
-        }
+        const seen = new Set();
+        raw.v.forEach(function (id) {
+          if (typeof id === 'string' && VOTER_RE.test(id)) seen.add(id);
+        });
+        likes = Math.min(seen.size, MAX_LIKES);
+        mine = seen.has(voter);
+      } else {
+        const n = Math.floor(Number(raw.likes));
+        likes = isFinite(n) && n > 0 ? Math.min(n, MAX_LIKES) : 0;
+        mine = raw.mine === true;
+        if (mine && !likes) likes = 1;
       }
-      if (!votes.length) return null;
+      if (!likes) return null;
       const t = Number(raw.t);
       return {
         id: canonicalId(parts),
         parts: parts,
         t: isFinite(t) && t > 0 ? Math.min(t, now() + 86400000) : 0,
-        v: votes
+        likes: likes,
+        mine: mine
       };
     }
 
     function normalize(data) {
       const out = new Map();
-      const src = data && typeof data === 'object' ? data.pairs : null;
       let list = [];
-      if (Array.isArray(src)) list = src;
-      else if (src && typeof src === 'object') list = Object.keys(src).map(function (k) { return src[k]; });
+      if (Array.isArray(data)) list = data;
+      else if (data && typeof data === 'object') {
+        const src = data.pairs;
+        if (Array.isArray(src)) list = src;
+        else if (src && typeof src === 'object') list = Object.keys(src).map(function (k) { return src[k]; });
+      }
       list.forEach(function (raw) {
         const entry = sanitizeEntry(raw);
         if (!entry) return;
@@ -137,38 +150,40 @@
           out.set(entry.id, entry);
           return;
         }
-        const have = new Set(existing.v);
-        entry.v.forEach(function (id) { if (!have.has(id) && existing.v.length < MAX_VOTES) existing.v.push(id); });
-        existing.t = Math.min(existing.t || entry.t, entry.t || existing.t);
+        existing.likes = Math.max(existing.likes, entry.likes);
+        existing.mine = existing.mine || entry.mine;
+        if (entry.t && (!existing.t || entry.t < existing.t)) existing.t = entry.t;
       });
       return out;
     }
 
     function ranked(m) {
       return Array.from(m.values()).sort(function (a, b) {
-        return (b.v.length - a.v.length) || (b.t - a.t) || (a.id < b.id ? -1 : 1);
+        return (b.likes - a.likes) || (b.t - a.t) || (a.id < b.id ? -1 : 1);
       });
     }
 
     function serialize(m) {
-      const pairs = {};
-      ranked(m).slice(0, MAX_ITEMS).forEach(function (e) {
-        pairs[e.id] = { p: e.parts, t: e.t, v: e.v };
+      return ranked(m).map(function (e) {
+        return { id: e.id, parts: e.parts, t: e.t, likes: e.likes, mine: e.mine };
       });
-      return { v: 1, pairs: pairs };
     }
 
     function applyOp(m, op) {
       let entry = m.get(op.id);
       if (op.d > 0) {
         if (!entry) {
-          entry = { id: op.id, parts: op.parts, t: op.ts, v: [] };
+          entry = { id: op.id, parts: op.parts, t: op.ts, likes: 0, mine: false };
           m.set(op.id, entry);
         }
-        if (entry.v.indexOf(voter) === -1 && entry.v.length < MAX_VOTES) entry.v.push(voter);
-      } else if (entry) {
-        entry.v = entry.v.filter(function (id) { return id !== voter; });
-        if (!entry.v.length) m.delete(op.id);
+        if (!entry.mine) {
+          entry.mine = true;
+          entry.likes += 1;
+        }
+      } else if (entry && entry.mine) {
+        entry.mine = false;
+        entry.likes -= 1;
+        if (entry.likes <= 0) m.delete(op.id);
       }
     }
 
@@ -204,20 +219,23 @@
       };
     }
 
-    // Read the freshest remote copy, apply queued votes on top of it and
-    // write it back only if there was something to send.
+    // Send queued votes in one atomic RPC, or just read the freshest list.
+    // Both return the complete list, so one request is enough either way.
     function sync() {
       return run(async function () {
         try {
-          const remote = await transport.read();
-          const fresh = normalize(remote);
-          if (pending.length) {
-            pending.forEach(function (op) { applyOp(fresh, op); });
-            await transport.write(serialize(fresh));
+          const ops = pending.slice();
+          let rows;
+          if (ops.length) {
+            rows = await transport.vote(voter, ops.map(function (op) {
+              return { parts: op.parts, d: op.d };
+            }));
             pending = [];
             persistPending();
+          } else {
+            rows = await transport.read(voter);
           }
-          map = fresh;
+          map = normalize(rows);
           updatedAt = now();
           lastError = null;
           persistCache();
@@ -235,7 +253,7 @@
       return sync();
     }
 
-    // Several votes at once cost a single read + write.
+    // Several votes at once cost a single request.
     function voteMany(rawList, delta) {
       const d = delta > 0 ? 1 : -1;
       let accepted = 0;
@@ -267,10 +285,10 @@
     function list(sort) {
       const entries = map ? Array.from(map.values()) : [];
       entries.sort(sort === 'new'
-        ? function (a, b) { return (b.t - a.t) || (b.v.length - a.v.length) || (a.id < b.id ? -1 : 1); }
-        : function (a, b) { return (b.v.length - a.v.length) || (b.t - a.t) || (a.id < b.id ? -1 : 1); });
+        ? function (a, b) { return (b.t - a.t) || (b.likes - a.likes) || (a.id < b.id ? -1 : 1); }
+        : function (a, b) { return (b.likes - a.likes) || (b.t - a.t) || (a.id < b.id ? -1 : 1); });
       return entries.map(function (e) {
-        return { id: e.id, parts: e.parts, likes: e.v.length, t: e.t, mine: e.v.indexOf(voter) !== -1 };
+        return { id: e.id, parts: e.parts, likes: e.likes, t: e.t, mine: e.mine };
       });
     }
 
@@ -278,7 +296,7 @@
       const parts = cleanParts(rawParts);
       if (!parts || !map) return false;
       const entry = map.get(canonicalId(parts));
-      return !!entry && entry.v.indexOf(voter) !== -1;
+      return !!entry && entry.mine === true;
     }
 
     return {
@@ -295,41 +313,60 @@
     };
   }
 
-  // Public JSON object on api.restful-api.dev: free, no sign-up, CORS for all
-  // origins. The public tier is limited to 50 requests per day and visitor,
-  // which is why sync() only talks to it when something has changed.
-  function restfulTransport(options) {
+  // Supabase (PostgREST) transport for the two RPC functions defined in
+  // supabase/community.sql. The project URL and the public anon key are safe
+  // to ship in the page: the key only grants EXECUTE on community_list and
+  // community_vote, the tables themselves stay locked down.
+  function supabaseTransport(options) {
+    const base = String(options.url || '').trim().replace(/\/+$/, '');
+    const key = String(options.key || '').trim();
     const fetchImpl = options.fetch || (typeof fetch === 'function' ? fetch.bind(typeof self !== 'undefined' ? self : globalThis) : null);
-    const url = (options.base || 'https://api.restful-api.dev/objects/') + options.id;
     const timeoutMs = options.timeoutMs || 12000;
+    const rpcBase = base + '/rest/v1/rpc/';
 
-    async function call(init) {
+    async function call(name, body) {
+      if (!base || !key) {
+        const err = new Error('Community-Speicher ist nicht eingerichtet');
+        err.unconfigured = true;
+        throw err;
+      }
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, timeoutMs) : null;
       try {
-        const res = await fetchImpl(url, Object.assign({}, init, ctrl ? { signal: ctrl.signal } : {}));
+        const res = await fetchImpl(rpcBase + name, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            apikey: key,
+            Authorization: 'Bearer ' + key
+          },
+          body: JSON.stringify(body || {}),
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined
+        });
         if (!res.ok) {
-          const err = new Error('HTTP ' + res.status);
-          err.status = res.status;
-          throw err;
+          let detail = '';
+          try { detail = (await res.json()).message || ''; } catch (err) { /* not JSON */ }
+          const error = new Error('HTTP ' + res.status + (detail ? ' ' + detail : ''));
+          error.status = res.status;
+          throw error;
         }
-        return res;
+        const json = await res.json();
+        return Array.isArray(json) ? json : [];
       } finally {
         if (timer) clearTimeout(timer);
       }
     }
 
     return {
-      read: async function () {
-        const res = await call({ method: 'GET', headers: { Accept: 'application/json' }, cache: 'no-store' });
-        const body = await res.json();
-        return body && body.data ? body.data : null;
+      read: function (voter) {
+        return call('community_list', { p_voter: voter });
       },
-      write: async function (data) {
-        await call({
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: options.name || 'fastmerkel-community', data: data })
+      vote: function (voter, ops) {
+        return call('community_vote', {
+          p_voter: voter,
+          p_ops: (ops || []).map(function (op) { return { parts: op.parts, d: op.d }; })
         });
       }
     };
@@ -337,7 +374,7 @@
 
   return {
     createCommunity: createCommunity,
-    restfulTransport: restfulTransport,
+    supabaseTransport: supabaseTransport,
     canonicalId: canonicalId,
     cleanParts: cleanParts,
     FRESH_MS: FRESH_MS

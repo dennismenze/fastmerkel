@@ -87,26 +87,36 @@ einzigen Quelle: Browser, Wörterbuch-Build und Tests lesen dieselbe Datei.
   Listen ändert, baut mit `python tools/build_dictionary.py` neu (und prüft mit
   `node --test`).
 
-## Community-Liste (ohne eigene Datenbank)
+## Community-Liste (Supabase, ohne eigenen Server)
 
-Wer ein Paar merkt, gibt ihm anonym eine Stimme. Die Liste liegt als **ein kleines
-JSON-Dokument** auf [api.restful-api.dev](https://restful-api.dev/) (kostenlos, ohne
-Konto, CORS für alle Origins) – deshalb funktioniert sie auf GitHub Pages ohne Server.
+Wer ein Paar merkt, gibt ihm anonym eine Stimme. Die Liste liegt in
+[Supabase](https://supabase.com/) (Postgres + PostgREST, kostenloses Konto) – deshalb
+bleibt die Seite rein statisch auf GitHub Pages.
 
+- **Datenmodell:** `community_pairs` (Wortpaar + Zeitpunkt) und `community_votes`
+  (eine Zeile pro Browser-Kennung und Paar, Primärschlüssel verhindert doppelte
+  Stimmen). Zwei RPC-Funktionen sind der einzige Zugang für den Browser:
+  `community_list` liefert die sortierte Liste mit Zähler und „meine Stimme“,
+  `community_vote` wendet gebündelte Stimmen atomar an und liefert direkt die frische
+  Liste zurück (eine Anfrage pro Änderung). Gleichzeitige Stimmen können sich nicht
+  mehr gegenseitig überschreiben.
+- **Einrichtung:** Supabase-Projekt anlegen, `supabase/community.sql` einmal im
+  SQL-Editor ausführen, dann Projekt-URL und den öffentlichen `anon`-Key in
+  `COMMUNITY_SUPABASE` in `web/assets/app.js` eintragen. Der Key darf öffentlich im
+  Repo stehen: Er erlaubt nur die beiden RPCs, die Tabellen sind per RLS gesperrt.
 - Gespeichert werden nur das Wortpaar und eine zufällige Browser-Kennung (keine
-  Namen, keine Konten). Der Speicherdienst sieht beim Zugriff die IP-Adresse; jeder
-  kann die Liste lesen. Das Teilen lässt sich im Tab „Community“ abschalten.
-- Stimmen sind Mengen von Kennungen: Doppelklicks oder Wiederholungen zählen nie
-  doppelt, gleichzeitige Änderungen überschreiben sich nicht (jede Änderung wird auf
-  die frischeste Kopie angewendet). Nicht gesendete Stimmen bleiben lokal in einer
+  Namen, keine Konten). Supabase sieht beim Zugriff die IP-Adresse; jeder kann die
+  Liste lesen. Das Teilen lässt sich im Tab „Community“ abschalten.
+- Nichts geht beim Wechsel verloren: Die zuletzt geladene Liste und die lokale
+  Warteschlange (`fm_community_v1`, `fm_community_pending_v1`) werden im alten Format
+  gelesen und beim ersten erfolgreichen Abgleich automatisch übertragen.
+- Alles, was vom Server kommt, wird beim Lesen geprüft (nur Buchstaben, nur Paare
+  nach der Swap-Regel, keine gesperrten Wörter); die SQL-Funktionen prüfen zusätzlich
+  Eingaben und Kennungen, bevor sie schreiben.
+- **Hinweis:** Kostenlose Supabase-Projekte pausieren nach längerer Inaktivität und
+  lassen sich im Supabase-Dashboard mit einem Klick fortsetzen. Die zuletzt geladene
+  Liste bleibt in diesem Fall lokal sichtbar, wartende Stimmen bleiben in der
   Warteschlange.
-- Das Dokument ist öffentlich beschreibbar. Deshalb wird alles beim Lesen geprüft:
-  nur Buchstaben, nur Paare, die die Swap-Regel erfüllen, keine gesperrten Wörter.
-- **Grenzen:** Der kostenlose Speicher erlaubt 50 Anfragen pro Tag und Besucher; die
-  App fragt deshalb nur bei Bedarf und bündelt Änderungen. Ist das Limit erreicht,
-  zeigt die App die zuletzt geladene Liste. Wer mehr Traffic erwartet, tauscht den
-  Speicher aus (`COMMUNITY_OBJECT` bzw. `restfulTransport` in `web/assets/app.js`;
-  jeder Dienst mit `read()`/`write()` reicht).
 
 ## Wörterbuch
 

@@ -176,13 +176,15 @@
   }
 
   // --------------------------------------------------------- community
-  // One shared JSON document holds the pairs people have saved (see community.js).
-  const COMMUNITY_OBJECT = 'ff808181a2289a8e01a28515013c2037';
+  // The shared list lives in Supabase (schema + RPCs in supabase/community.sql).
+  // Fill in the project URL and the public anon key after creating the project;
+  // both are safe to commit, the anon key only grants the two community RPCs.
+  const COMMUNITY_SUPABASE = {
+    url: 'https://wmrvecvebydvubuppguy.supabase.co',
+    key: 'sb_publishable_SpUJKq2Is04-6jVqUgOM3w_lIdgsmPa'
+  };
   const COMMUNITY = window.FastmerkelCommunity.createCommunity({
-    transport: window.FastmerkelCommunity.restfulTransport({
-      id: store.get('fm_community_id', '') || COMMUNITY_OBJECT,
-      name: 'fastmerkel-community-v1'
-    }),
+    transport: window.FastmerkelCommunity.supabaseTransport(COMMUNITY_SUPABASE),
     storage: store,
     isValid: isSwapPair,
     isBlocked: Safety.isBlockedPair
@@ -1097,9 +1099,10 @@
   }
 
   function communityErrorText(err) {
+    if (err && err.unconfigured) return 'Die Community-Liste ist noch nicht mit dem Speicher verbunden.';
     const code = err && err.status;
-    if (code === 429) return 'Das Tageslimit des kostenlosen Speichers ist erreicht – später klappt es wieder.';
-    if (code === 404) return 'Der Community-Speicher wurde nicht gefunden.';
+    if (code === 429) return 'Der Community-Speicher ist gerade überlastet – später klappt es wieder.';
+    if (code === 404) return 'Der Community-Speicher ist nicht eingerichtet.';
     return 'Der Community-Speicher ist gerade nicht erreichbar.';
   }
 
@@ -1284,7 +1287,7 @@
       '<h3>Filter</h3>' +
       '<p>Sexuelle, vulgäre, gewalttätige und ekelerregende Wörter sowie Politisches (Politiker, Parteien, Wahlen …) werden automatisch ausgefiltert – bei Zufall, Suche, Klassikern und Community. Bei Bildern zählen heikle Begriffe (z. B. Dusche, Schaumbad, Rücken) und Hinweise in den Wikipedia-/Commons-Kategorien, Dateinamen und Openverse-Markierungen. Das beruht auf Wortlisten und Metadaten, nicht auf einer KI; ein Restrisiko bleibt.</p>' +
       '<h3>Community</h3>' +
-      '<p>Wenn du ein Paar merkst, zählt es anonym als Stimme in der Community-Liste (Tab „Community“, sortiert nach Merkern). Das lässt sich dort abschalten. Die Liste liegt in einem öffentlichen JSON-Speicher (api.restful-api.dev) – ohne Namen, nur mit einer zufälligen Browser-Kennung; der Dienst sieht dabei deine IP-Adresse.</p>' +
+      '<p>Wenn du ein Paar merkst, zählt es anonym als Stimme in der Community-Liste (Tab „Community“, sortiert nach Merkern). Das lässt sich dort abschalten. Die Liste liegt in einem öffentlichen Speicher (Supabase) – ohne Namen, nur mit einer zufälligen Browser-Kennung; der Dienst sieht dabei deine IP-Adresse.</p>' +
       '<h3>Tastatur</h3>' +
       '<ul class="key-list">' +
         '<li><span><kbd>Leertaste</kbd> / <kbd>N</kbd> neues Paar</span></li>' +
@@ -1296,7 +1299,7 @@
       '</ul>' +
       '<h3>Hinweis &amp; Rechte</h3>' +
       '<p class="modal-small"><b>Fastmerkel ist ein inoffizielles Fan- und Hobbyprojekt.</b> Es steht in keiner Verbindung zum SZ Magazin oder zur Süddeutschen Zeitung. Alle Rechte an „Gemischtes Doppel“, den übernommenen klassischen Paaren, Namen und sonstigen Inhalten liegen bei den jeweiligen Rechteinhabern. Die Nutzung erfolgt ohne Gewähr und ohne Anspruch auf Vollständigkeit.</p>' +
-      '<p class="modal-small"><b>Datenschutz:</b> Fastmerkel hat keinen eigenen Server, setzt keine Cookies und legt Favoriten, Meldungen und Bild-Cache nur in deinem Browser ab (localStorage). Die Seite wird über GitHub Pages ausgeliefert. Bilder und die Community-Liste lädt dein Browser direkt von Wikipedia/Wikimedia, Openverse und api.restful-api.dev; diese Dienste sehen dabei deine IP-Adresse.</p>' +
+      '<p class="modal-small"><b>Datenschutz:</b> Fastmerkel hat keinen eigenen Server, setzt keine Cookies und legt Favoriten, Meldungen und Bild-Cache nur in deinem Browser ab (localStorage). Die Seite wird über GitHub Pages ausgeliefert. Bilder und die Community-Liste lädt dein Browser direkt von Wikipedia/Wikimedia, Openverse und deinem Community-Speicher (Supabase); diese Dienste sehen dabei deine IP-Adresse.</p>' +
       '<p class="modal-small">Wortlisten: davidak/wortliste (GPL-3.0), German-Words-Library und all-the-german-words (Wiktionary, CC BY-SA), LibreOffice de_DE_frami / igerman98 (GPL); Worthäufigkeiten: wordfreq (Apache-2.0 / CC BY-SA). Bilder: Wikipedia-Artikelbilder, Wikimedia-Commons- und Openverse-Suche; Autoren und Lizenzen stehen auf der Rückseite jeder Karte. Favoriten, Meldungen und der Bild-Cache liegen nur lokal in deinem Browser. Der Quellcode dieses Projekts steht unter der MIT-Lizenz; für die genannten Daten- und Bildquellen gelten deren Lizenzen.</p>' +
       '<div class="modal-actions"><button class="btn-primary" type="button" data-modal-close>Alles klar</button></div>';
     openModal('info', html);
